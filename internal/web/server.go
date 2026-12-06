@@ -331,30 +331,17 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		case "open_stream":
 			go func(m wsInMsg) {
 				closeStream(m.BlockID)
-				if snapRaw, err := rexClient.BlockMethod(ctx, m.SessionID, m.BlockID, "format", map[string]any{
-					"format": "vt",
-				}); err == nil {
-					var fmtRes struct {
-						Content string `json:"content"`
-						Text    string `json:"text"`
-					}
-					if json.Unmarshal(snapRaw, &fmtRes) == nil {
-						snap := fmtRes.Content
-						if snap == "" {
-							snap = fmtRes.Text
-						}
-						snap = strings.TrimRight(snap, "\r\n")
-						if snap != "" {
-							sendJSON(map[string]any{
-								"t":        "stream_data",
-								"block_id": m.BlockID,
-								"data":     base64.StdEncoding.EncodeToString([]byte(snap)),
-								"snapshot": true,
-							})
-						}
-					}
-				}
 				st, err := rexClient.OpenTerminalStream(ctx, m.SessionID, m.BlockID, rex.StreamCallbacks{
+					OnSnapshot: func(vt []byte, cols, rows uint16) {
+						sendJSON(map[string]any{
+							"t":        "stream_data",
+							"block_id": m.BlockID,
+							"data":     base64.StdEncoding.EncodeToString(vt),
+							"snapshot": true,
+							"cols":     cols,
+							"rows":     rows,
+						})
+					},
 					OnPlain: func(b []byte) {
 						sendJSON(map[string]any{
 							"t":        "stream_data",

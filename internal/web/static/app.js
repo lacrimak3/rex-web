@@ -130,7 +130,14 @@
         const bytes = b64ToBytes(msg.data);
         pane.writing++;
         try {
-          if (msg.snapshot) pane.wt.reset && pane.wt.reset();
+          if (msg.snapshot) {
+            if (msg.cols > 0 && msg.rows > 0) {
+              pane.lastCols = msg.cols;
+              pane.lastRows = msg.rows;
+              try { pane.wt.resize(msg.cols, msg.rows); } catch {}
+            }
+            pane.wt.reset && pane.wt.reset();
+          }
           pane.wt.write(bytes);
         } finally {
           pane.writing--;

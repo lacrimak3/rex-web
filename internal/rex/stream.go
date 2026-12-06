@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"sync"
 	"time"
 
@@ -23,9 +24,10 @@ const (
 )
 
 type StreamCallbacks struct {
-	OnPlain func(data []byte)
-	OnRex1  func(rawJSON []byte)
-	OnEnd   func(reason string)
+	OnSnapshot func(vt []byte, cols, rows uint16)
+	OnPlain    func(data []byte)
+	OnRex1     func(rawJSON []byte)
+	OnEnd      func(reason string)
 }
 
 type Stream struct {
@@ -158,6 +160,13 @@ func (s *Stream) readLoop(cb StreamCallbacks) {
 				continue
 			}
 			snapDone = true
+			if cb.OnSnapshot != nil {
+				if dec, derr := DecodeGhosttySnapshot(s.ctx, snapBuf[:end], 2000); derr == nil && len(dec.VT) > 0 {
+					cb.OnSnapshot(dec.VT, dec.Cols, dec.Rows)
+				} else if derr != nil {
+					log.Printf("ghostty snapshot decode failed (len=%d): %v", end, derr)
+				}
+			}
 			rem := snapBuf[end:]
 			if len(rem) > 0 {
 				splitter.Feed(rem, cb.OnPlain, cb.OnRex1)

@@ -1,17 +1,22 @@
 package web
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"html"
 	"io/fs"
 	"log"
 	"net/http"
 	"net/url"
+	"path"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/coder/websocket"
 	"rex-web/internal/rex"
@@ -24,37 +29,137 @@ type Config struct {
 	RexSocket    string
 	Token        string
 	AllowedHosts []string
+	BasePath     string
 	ClientLabel  string
 }
 
 type Server struct {
-	cfg     Config
-	staticH http.Handler
+	cfg       Config
+	basePath  string
+	indexHTML []byte
+	staticH   http.Handler
+}
+
+func NormalizeBasePath(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "/" {
+		return "", nil
+	}
+	if strings.ContainsAny(trimmed, "?#\\ \t\r\n\"'<>") || strings.Contains(trimmed, "//") {
+		return "", errors.New("invalid base path")
+	}
+	if !strings.HasPrefix(trimmed, "/") {
+		trimmed = "/" + trimmed
+	}
+	trimmed = strings.TrimRight(trimmed, "/")
+	for _, seg := range strings.Split(trimmed[1:], "/") {
+		if seg == "." || seg == ".." {
+			return "", errors.New("invalid base path")
+		}
+	}
+	return trimmed, nil
+}
+
+func renderIndexHTML(raw []byte, base string) []byte {
+	doc := string(raw)
+	escaped := html.EscapeString(base)
+	meta := `<meta name="rex-base" content="` + escaped + `">`
+	if strings.Contains(doc, "</head>") {
+		doc = strings.Replace(doc, "</head>", "  "+meta+"\n</head>", 1)
+	}
+	replacements := [][2]string{
+		{`href="vendor/wterm.css"`, `href="` + escaped + `/vendor/wterm.css"`},
+		{`href="app.css"`, `href="` + escaped + `/app.css"`},
+		{`src="vendor/wterm.js"`, `src="` + escaped + `/vendor/wterm.js"`},
+		{`src="app.js"`, `src="` + escaped + `/app.js"`},
+	}
+	for _, pair := range replacements {
+		doc = strings.ReplaceAll(doc, pair[0], pair[1])
+	}
+	return []byte(doc)
 }
 
 func NewServer(cfg Config) *Server {
+	base, err := NormalizeBasePath(cfg.BasePath)
+	if err != nil {
+		panic(err)
+	}
 	sub, err := fs.Sub(static.FS, ".")
 	if err != nil {
 		panic(err)
 	}
+	rawIndex, err := fs.ReadFile(sub, "index.html")
+	if err != nil {
+		panic(err)
+	}
 	return &Server{
-		cfg:     cfg,
-		staticH: http.FileServer(http.FS(sub)),
+		cfg:       cfg,
+		basePath:  base,
+		indexHTML: renderIndexHTML(rawIndex, base),
+		staticH:   http.FileServer(http.FS(sub)),
+	}
+}
+
+func (s *Server) appPath(sub string) string {
+	if sub == "" || sub == "/" {
+		return s.basePath + "/"
+	}
+	if !strings.HasPrefix(sub, "/") {
+		sub = "/" + sub
+	}
+	return s.basePath + sub
+}
+
+func (s *Server) redirect(w http.ResponseWriter, r *http.Request, sub string, keepQuery bool, code int) {
+	target := s.appPath(sub)
+	if keepQuery && r.URL.RawQuery != "" {
+		target += "?" + r.URL.RawQuery
+	}
+	http.Redirect(w, r, target, code)
+}
+
+func (s *Server) dispatch(w http.ResponseWriter, r *http.Request) {
+	relPath := r.URL.Path
+	if s.basePath != "" {
+		if relPath == s.basePath {
+			s.redirect(w, r, "/", true, http.StatusPermanentRedirect)
+			return
+		}
+		trimmed, ok := strings.CutPrefix(relPath, s.basePath+"/")
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		relPath = "/" + trimmed
+	}
+	cleaned := path.Clean(relPath)
+	if strings.HasSuffix(relPath, "/") && cleaned != "/" {
+		cleaned += "/"
+	}
+	if cleaned != relPath {
+		s.redirect(w, r, cleaned, true, http.StatusMovedPermanently)
+		return
+	}
+	r2 := r.Clone(r.Context())
+	r2.URL.Path = relPath
+	switch relPath {
+	case "/login":
+		s.handleLogin(w, r2)
+	case "/ws":
+		s.handleWS(w, r2)
+	default:
+		s.handleStatic(w, r2)
 	}
 }
 
 func (s *Server) Handler() http.Handler {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/login", s.handleLogin)
-	mux.HandleFunc("/ws", s.handleWS)
-	mux.HandleFunc("/", s.handleStatic)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Content-Security-Policy",
 			"default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' data:; font-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
-		mux.ServeHTTP(w, r)
+		s.dispatch(w, r)
 	})
 }
 
@@ -82,7 +187,7 @@ func (s *Server) setTokenCookie(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     cookieName,
 		Value:    s.cfg.Token,
-		Path:     "/",
+		Path:     s.appPath("/"),
 		HttpOnly: true,
 		SameSite: http.SameSiteStrictMode,
 		Secure:   r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"),
@@ -137,7 +242,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		}
 		if err := r.ParseForm(); err == nil && s.tokenMatch(extractToken(r.FormValue("token"))) {
 			s.setTokenCookie(w, r)
-			http.Redirect(w, r, "/", http.StatusSeeOther)
+			s.redirect(w, r, "/", false, http.StatusSeeOther)
 			return
 		}
 		log.Printf("login failed: invalid token from %s", r.RemoteAddr)
@@ -147,17 +252,26 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	} else {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	}
-	fmt.Fprintf(w, `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>rex-web login</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0d1016;color:#e6edf3;font-family:system-ui,sans-serif}form{width:min(360px,90vw);background:#161b22;border:1px solid #30363d;border-radius:12px;padding:24px;display:grid;gap:12px}h1{margin:0;font-size:18px}input{padding:10px 12px;border-radius:8px;border:1px solid #30363d;background:#0d1117;color:#e6edf3;font-size:14px}button{padding:10px;border:0;border-radius:8px;background:#2f81f7;color:#fff;font-weight:600;cursor:pointer}</style></head><body><form method="post" action="/login"><h1>rex-web 인증</h1>%s<input name="token" type="password" placeholder="토큰 또는 접속 URL 붙여넣기" autofocus required><button type="submit">접속</button></form></body></html>`, errMsg)
+	fmt.Fprintf(w, `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>rex-web login</title><style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0d1016;color:#e6edf3;font-family:system-ui,sans-serif}form{width:min(360px,90vw);background:#161b22;border:1px solid #30363d;border-radius:12px;padding:24px;display:grid;gap:12px}h1{margin:0;font-size:18px}input{padding:10px 12px;border-radius:8px;border:1px solid #30363d;background:#0d1117;color:#e6edf3;font-size:14px}button{padding:10px;border:0;border-radius:8px;background:#2f81f7;color:#fff;font-weight:600;cursor:pointer}</style></head><body><form method="post" action="%s"><h1>rex-web 인증</h1>%s<input name="token" type="password" placeholder="토큰 또는 접속 URL 붙여넣기" autofocus required><button type="submit">접속</button></form></body></html>`, html.EscapeString(s.appPath("/login")), errMsg)
 }
 
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	if q := r.URL.Query().Get("token"); q != "" && s.tokenMatch(q) {
 		s.setTokenCookie(w, r)
-		http.Redirect(w, r, r.URL.Path, http.StatusSeeOther)
+		s.redirect(w, r, r.URL.Path, false, http.StatusSeeOther)
 		return
 	}
 	if !s.isAuthed(r) {
-		http.Redirect(w, r, "/login", http.StatusSeeOther)
+		s.redirect(w, r, "/login", false, http.StatusSeeOther)
+		return
+	}
+	if r.URL.Path == "/index.html" {
+		s.redirect(w, r, "/", false, http.StatusMovedPermanently)
+		return
+	}
+	if r.URL.Path == "/" {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		http.ServeContent(w, r, "index.html", time.Time{}, bytes.NewReader(s.indexHTML))
 		return
 	}
 	if strings.HasSuffix(r.URL.Path, ".wasm") {

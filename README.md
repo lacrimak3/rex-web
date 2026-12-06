@@ -42,6 +42,7 @@ rex-web --listen 127.0.0.1:7696 --token-file ~/.config/rex-web/token
 | `--token` | 랜덤 생성 | 인증 토큰 직접 지정 |
 | `--token-file` | 없음 | 인증 토큰 파일 경로 |
 | `--allow-host` | 없음 | 리버스 프록시/Tailscale 등 추가 허용 `Origin` 호스트(쉼표 구분) |
+| `--base-path` | 없음 (`/`) | 리버스 프록시 서브패스 접두사 (예: `/rex`). 라우팅·리다이렉트·쿠키 `Path`·정적 에셋·WS 경로에 적용 |
 | `--client-label` | `web-<hostname>` | `rex client ls`에 표시될 클라이언트 라벨 |
 
 ## 단축키

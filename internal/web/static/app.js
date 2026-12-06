@@ -2,6 +2,16 @@
 
 (() => {
   const $ = id => document.getElementById(id);
+  const appPath = (() => {
+    const el = document.querySelector('meta[name="rex-base"]');
+    const raw = ((el && el.getAttribute('content')) || '').trim();
+    const base = !raw || raw === '/' ? '' : ('/' + raw.replace(/^\/+/, '')).replace(/\/+$/, '');
+    return (sub = '') => {
+      if (!sub || sub === '/') return base + '/';
+      if (sub.startsWith('?')) return base + '/' + sub;
+      return base + '/' + sub.replace(/^\/+/, '');
+    };
+  })();
 
   const state = {
     ws: null,
@@ -38,7 +48,7 @@
   async function getGhosttyCore() {
     if (!state.ghosttyCorePromise) {
       const { GhosttyCore } = window.RexWterm;
-      state.ghosttyCorePromise = GhosttyCore.load({ wasmPath: 'vendor/ghostty-vt.wasm' });
+      state.ghosttyCorePromise = GhosttyCore.load({ wasmPath: appPath('vendor/ghostty-vt.wasm') });
     }
     return state.ghosttyCorePromise;
   }
@@ -79,7 +89,7 @@
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const savedLabel = (localStorage.getItem('rexweb.clientLabel') || '').trim();
     const qs = savedLabel ? `?label=${encodeURIComponent(savedLabel)}` : '';
-    const ws = new WebSocket(`${proto}://${location.host}/ws${qs}`);
+    const ws = new WebSocket(`${proto}://${location.host}${appPath('ws')}${qs}`);
     state.ws = ws;
     setConnUI(false, '연결 중...');
 

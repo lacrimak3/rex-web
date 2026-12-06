@@ -253,6 +253,28 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		streamsMu.Unlock()
 	}()
 
+	type writeReq struct {
+		sessionID string
+		blockID   string
+		data      string
+	}
+	writeCh := make(chan writeReq, 512)
+	go func() {
+		for {
+			select {
+			case wr := <-writeCh:
+				_, err := rexClient.BlockMethod(ctx, wr.sessionID, wr.blockID, "write", map[string]any{
+					"data": wr.data,
+				})
+				if err != nil {
+					sendJSON(map[string]any{"t": "write_err", "block_id": wr.blockID, "error": err.Error()})
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+
 	go func() {
 		for {
 			select {
@@ -301,14 +323,10 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 			}(msg)
 
 		case "write":
-			go func(m wsInMsg) {
-				_, err := rexClient.BlockMethod(ctx, m.SessionID, m.BlockID, "write", map[string]any{
-					"data": m.Data,
-				})
-				if err != nil {
-					sendJSON(map[string]any{"t": "write_err", "block_id": m.BlockID, "error": err.Error()})
-				}
-			}(msg)
+			select {
+			case writeCh <- writeReq{sessionID: msg.SessionID, blockID: msg.BlockID, data: msg.Data}:
+			default:
+			}
 
 		case "open_stream":
 			go func(m wsInMsg) {

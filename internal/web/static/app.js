@@ -858,7 +858,7 @@
 
   $('conn-label').onclick = async () => {
     const cur = localStorage.getItem('rexweb.clientLabel') || state.label || '';
-    const next = prompt('클라이언트 이름 (rex client ls에 표시):', cur);
+    const next = prompt('클라이언트 이름:', cur);
     if (next === null) return;
     const trimmed = next.trim();
     if (trimmed) localStorage.setItem('rexweb.clientLabel', trimmed);

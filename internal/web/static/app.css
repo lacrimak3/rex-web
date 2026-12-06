@@ -1,14 +1,14 @@
 :root {
-  --bg: #0c0f14;
-  --surface: #131820;
-  --surface2: #1b222d;
-  --border: #263040;
-  --text: #e6edf3;
-  --muted: #8b949e;
-  --accent: #3b82f6;
-  --green: #22c55e;
-  --amber: #f59e0b;
-  --red: #ef4444;
+  --bg: #131314;
+  --surface: #1e1f20;
+  --surface2: #282a2c;
+  --border: #333537;
+  --text: #e3e3e3;
+  --muted: #9aa0a6;
+  --accent: #8ab4f8;
+  --green: #81c995;
+  --amber: #fdd663;
+  --red: #f28b82;
   --mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace;
 }
 
@@ -121,7 +121,7 @@ html, body {
 .dot.working { background: var(--accent); animation: pulse 1.2s infinite; }
 .dot.blocked { background: var(--amber); animation: pulse 1s infinite; }
 .dot.error, .dot.offline { background: var(--red); }
-.dot.idle { background: #4b5563; }
+.dot.idle { background: #5f6368; }
 
 @keyframes pulse {
   0%, 100% { opacity: 1; }
@@ -164,9 +164,9 @@ html, body {
   cursor: pointer;
 }
 .pill-btn.active {
-  border-color: #4b5563;
+  border-color: #5f6368;
   color: var(--text);
-  background: #242c38;
+  background: #333537;
 }
 
 #main {
@@ -301,7 +301,7 @@ html, body {
 .split-box.vertical > .split-divider::after {
   left: 0; right: 0; top: 2px; height: 2px;
 }
-.split-divider:hover::after { background: #526075; }
+.split-divider:hover::after { background: #5f6368; }
 
 .pane {
   flex: 1;
@@ -309,7 +309,7 @@ html, body {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  background: #0b0e13;
+  background: #131314;
   border: none;
   border-radius: 0;
   overflow: hidden;
@@ -318,7 +318,7 @@ html, body {
   border: 1px solid var(--border);
 }
 .split-box .pane.focused {
-  border-color: #475569;
+  border-color: #4a4d50;
 }
 .pane *:focus, .pane *:focus-visible, .wterm:focus, .wterm *:focus {
   outline: none !important;
@@ -354,10 +354,10 @@ html, body {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.pane-status.working { color: #93c5fd; background: #172554; }
-.pane-status.blocked { color: #fcd34d; background: #451a03; }
-.pane-status.done { color: #86efac; background: #052e16; }
-.pane-status.error { color: #fca5a5; background: #450a0a; }
+.pane-status.working { color: #c4c7c5; background: #2d2e30; }
+.pane-status.blocked { color: #fdd663; background: #3c3217; }
+.pane-status.done { color: #81c995; background: #1a3324; }
+.pane-status.error { color: #f28b82; background: #3c1e1e; }
 
 .pane-body {
   flex: 1;
@@ -374,8 +374,8 @@ html, body {
 .pane-body .wterm {
   width: 100%;
   height: 100%;
-  background: #0b0e13;
-  color: #e6edf3;
+  background: #131314;
+  color: #e3e3e3;
   font-family: var(--mono);
   font-size: var(--term-font-size);
   line-height: var(--term-row-height);
@@ -413,3 +413,21 @@ kbd {
   font-size: 11px;
 }
 .muted { color: var(--muted); }
+
+.conn-label-btn {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  padding: 2px 4px;
+  border-radius: 4px;
+  cursor: pointer;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.conn-label-btn:hover {
+  background: var(--surface2);
+  color: var(--text);
+}

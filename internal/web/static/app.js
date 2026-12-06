@@ -77,7 +77,9 @@
 
   function connectWS() {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    const ws = new WebSocket(`${proto}://${location.host}/ws`);
+    const savedLabel = (localStorage.getItem('rexweb.clientLabel') || '').trim();
+    const qs = savedLabel ? `?label=${encodeURIComponent(savedLabel)}` : '';
+    const ws = new WebSocket(`${proto}://${location.host}/ws${qs}`);
     state.ws = ws;
     setConnUI(false, '연결 중...');
 
@@ -846,6 +848,22 @@
 
   $('btn-help').onclick = () => $('help-dialog').showModal();
   $('btn-help-close').onclick = () => $('help-dialog').close();
+
+  $('conn-label').onclick = async () => {
+    const cur = localStorage.getItem('rexweb.clientLabel') || state.label || '';
+    const next = prompt('클라이언트 이름 (rex client ls에 표시):', cur);
+    if (next === null) return;
+    const trimmed = next.trim();
+    if (trimmed) localStorage.setItem('rexweb.clientLabel', trimmed);
+    else localStorage.removeItem('rexweb.clientLabel');
+    state.label = trimmed || 'browser';
+    if (state.connected) {
+      try {
+        await rpc('client.set_label', trimmed ? { label: trimmed } : {});
+      } catch {}
+      setConnUI(true, state.label);
+    }
+  };
 
   window.addEventListener('keydown', e => {
     if (!e.altKey || e.ctrlKey || e.metaKey) return;

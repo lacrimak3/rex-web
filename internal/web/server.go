@@ -343,6 +343,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 						if snap == "" {
 							snap = fmtRes.Text
 						}
+						snap = strings.TrimRight(snap, "\r\n")
 						if snap != "" {
 							sendJSON(map[string]any{
 								"t":        "stream_data",

@@ -1,0 +1,880 @@
+'use strict';
+
+(() => {
+  const $ = id => document.getElementById(id);
+
+  const state = {
+    ws: null,
+    clientId: null,
+    label: '',
+    connected: false,
+    observeOnly: false,
+    notifyEnabled: false,
+    rpcSeq: 0,
+    pending: new Map(),
+
+    sessions: [],
+    views: new Map(),
+    activeSessionId: null,
+    activeWindowId: null,
+    focusedBlockId: null,
+    zoomedBlockId: null,
+
+    blockStatus: new Map(),
+    blockPorts: new Map(),
+    blockTitles: new Map(),
+
+    panes: new Map(),
+    ghosttyCorePromise: null,
+  };
+
+  function b64ToBytes(b64) {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  async function getGhosttyCore() {
+    if (!state.ghosttyCorePromise) {
+      const { GhosttyCore } = window.RexWterm;
+      state.ghosttyCorePromise = GhosttyCore.load({ wasmPath: 'vendor/ghostty-vt.wasm' });
+    }
+    return state.ghosttyCorePromise;
+  }
+
+  function sendWS(obj) {
+    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+      state.ws.send(JSON.stringify(obj));
+    }
+  }
+
+  function rpc(method, payload) {
+    return new Promise((resolve, reject) => {
+      if (!state.ws || state.ws.readyState !== WebSocket.OPEN) {
+        return reject(new Error('not connected'));
+      }
+      const id = String(++state.rpcSeq);
+      const timer = setTimeout(() => {
+        state.pending.delete(id);
+        reject(new Error(`rpc timeout: ${method}`));
+      }, 20000);
+      state.pending.set(id, { resolve, reject, timer });
+      sendWS({ t: 'rpc', id, method, payload });
+    });
+  }
+
+  function blockMethod(sessionId, blockId, method, args) {
+    const payload = { session_id: sessionId, block_id: blockId, method };
+    if (args !== undefined) payload.args = args;
+    return rpc('block.method', payload);
+  }
+
+  function setConnUI(online, text) {
+    $('conn-dot').className = 'dot ' + (online ? 'online' : 'offline');
+    $('conn-label').textContent = text;
+  }
+
+  function connectWS() {
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    const ws = new WebSocket(`${proto}://${location.host}/ws`);
+    state.ws = ws;
+    setConnUI(false, '연결 중...');
+
+    ws.onopen = () => {
+      state.connected = true;
+    };
+
+    ws.onclose = () => {
+      state.connected = false;
+      setConnUI(false, '재연결 중...');
+      for (const [, p] of state.pending) {
+        clearTimeout(p.timer);
+        p.reject(new Error('disconnected'));
+      }
+      state.pending.clear();
+      setTimeout(connectWS, 1500);
+    };
+
+    ws.onmessage = ev => {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch { return; }
+      handleMessage(msg);
+    };
+  }
+
+  async function handleMessage(msg) {
+    switch (msg.t) {
+      case 'ready':
+        state.clientId = msg.client_id;
+        state.label = msg.label || 'browser';
+        setConnUI(true, state.label);
+        await bootstrap();
+        break;
+
+      case 'rpc_res': {
+        const p = state.pending.get(msg.id);
+        if (!p) break;
+        state.pending.delete(msg.id);
+        clearTimeout(p.timer);
+        if (msg.error) p.reject(new Error(msg.error));
+        else p.resolve(msg.payload);
+        break;
+      }
+
+      case 'stream_data': {
+        const pane = state.panes.get(msg.block_id);
+        if (!pane || !pane.wt) break;
+        const bytes = b64ToBytes(msg.data);
+        pane.writing++;
+        try {
+          if (msg.snapshot) pane.wt.reset && pane.wt.reset();
+          pane.wt.write(bytes);
+        } finally {
+          pane.writing--;
+        }
+        break;
+      }
+
+      case 'stream_rex1': {
+        const pane = state.panes.get(msg.block_id);
+        if (!pane || !pane.wt || !msg.msg) break;
+        if (msg.msg.type === 'resize' && msg.msg.cols > 0 && msg.msg.rows > 0) {
+          pane.lastRexCols = msg.msg.cols;
+          pane.lastRexRows = msg.msg.rows;
+          try { pane.wt.resize(msg.msg.cols, msg.msg.rows); } catch {}
+        }
+        break;
+      }
+
+      case 'event':
+        handleRexEvent(msg.event);
+        break;
+
+      case 'events_dropped':
+        await refreshSessions();
+        if (state.activeSessionId) await refreshView(state.activeSessionId);
+        break;
+
+      case 'error':
+        setConnUI(false, msg.message || '오류');
+        break;
+    }
+  }
+
+  async function bootstrap() {
+    try {
+      await rpc('session.attach_all', { event_scope: 'all' });
+    } catch {}
+    await refreshSessions();
+    if (!state.activeSessionId && state.sessions.length > 0) {
+      await selectSession(state.sessions[0].session_id);
+    } else if (state.activeSessionId) {
+      await selectSession(state.activeSessionId);
+    }
+  }
+
+  async function refreshSessions() {
+    const res = await rpc('session.list', {});
+    state.sessions = (res && res.sessions) || [];
+    if (state.activeSessionId && !state.sessions.some(s => s.session_id === state.activeSessionId)) {
+      state.activeSessionId = state.sessions.length ? state.sessions[0].session_id : null;
+      state.activeWindowId = null;
+      state.focusedBlockId = null;
+    }
+    renderSidebar();
+  }
+
+  async function selectSession(sessionId) {
+    state.activeSessionId = sessionId;
+    state.zoomedBlockId = null;
+    try { await rpc('session.attach', { session_id: sessionId }); } catch {}
+    await refreshView(sessionId);
+    renderSidebar();
+  }
+
+  async function refreshView(sessionId) {
+    const view = await rpc('session.view', { session_id: sessionId });
+    state.views.set(sessionId, view);
+    if (sessionId !== state.activeSessionId) return;
+
+    const windows = view.windows || [];
+    if (!state.activeWindowId || !windows.some(w => w.window_id === state.activeWindowId)) {
+      state.activeWindowId = view.active_window_id || (windows[0] && windows[0].window_id) || null;
+    }
+    const win = windows.find(w => w.window_id === state.activeWindowId);
+    if (win) {
+      if (!state.focusedBlockId || !windowHasBlock(win, state.focusedBlockId)) {
+        state.focusedBlockId = win.focused_block_id || firstBlockInWindow(win);
+      }
+      fetchWindowMeta(sessionId, win);
+    } else {
+      state.focusedBlockId = null;
+    }
+    renderTabs();
+    renderWorkspace();
+    renderPorts();
+  }
+
+  function windowBlocks(win) {
+    const out = [];
+    for (const layer of (win.layers || [])) {
+      for (const b of (layer.blocks || [])) out.push(b);
+    }
+    return out;
+  }
+
+  function windowHasBlock(win, blockId) {
+    return windowBlocks(win).some(b => b.block_id === blockId);
+  }
+
+  function firstBlockInWindow(win) {
+    const bs = windowBlocks(win);
+    return bs.length ? bs[0].block_id : null;
+  }
+
+  async function fetchWindowMeta(sessionId, win) {
+    for (const b of windowBlocks(win)) {
+      blockMethod(sessionId, b.block_id, 'program_status', {})
+        .then(res => {
+          updateBlockStatus(b.block_id, res && res.records);
+        }).catch(() => {});
+      blockMethod(sessionId, b.block_id, 'ports', {})
+        .then(res => {
+          state.blockPorts.set(b.block_id, (res && res.ports) || []);
+          renderPorts();
+        }).catch(() => {});
+    }
+  }
+
+  function updateBlockStatus(blockId, records) {
+    if (!records || !records.length) {
+      state.blockStatus.delete(blockId);
+    } else {
+      const rank = { blocked: 4, error: 3, working: 2, done: 1, idle: 0 };
+      let best = records[0];
+      for (const r of records) {
+        if ((rank[r.state] || 0) > (rank[best.state] || 0)) best = r;
+      }
+      state.blockStatus.set(blockId, best);
+    }
+    renderSidebar();
+    renderTabs();
+    updatePaneHeader(blockId);
+  }
+
+  function aggregateStatus(blockIds) {
+    const rank = { blocked: 4, error: 3, working: 2, done: 1, idle: 0 };
+    let best = null;
+    for (const id of blockIds) {
+      const st = state.blockStatus.get(id);
+      if (st && (!best || (rank[st.state] || 0) > (rank[best.state] || 0))) best = st;
+    }
+    return best;
+  }
+
+  let viewRefreshTimer = null;
+  function scheduleRefresh(sessionId) {
+    clearTimeout(viewRefreshTimer);
+    viewRefreshTimer = setTimeout(async () => {
+      await refreshSessions();
+      if (sessionId && sessionId === state.activeSessionId) {
+        await refreshView(sessionId);
+      }
+    }, 80);
+  }
+
+  function handleRexEvent(ev) {
+    if (!ev || !ev.payload) return;
+    const p = ev.payload;
+    const evType = ev.event || p.type || '';
+    const sid = ev.session_id || p.session_id;
+    const bid = ev.block_id || p.block_id;
+
+    if (evType === 'program_status_changed' || p.records) {
+      if (bid && Array.isArray(p.records)) {
+        const prev = state.blockStatus.get(bid);
+        updateBlockStatus(bid, p.records);
+        const cur = state.blockStatus.get(bid);
+        if (state.notifyEnabled && cur && (!prev || prev.state !== cur.state)) {
+          if (cur.state === 'blocked' || cur.state === 'done' || cur.state === 'error') {
+            showNotification(`Rex (${cur.state})`, cur.msg || cur.title || cur.app || '상태 변경');
+          }
+        }
+        return;
+      }
+    }
+    if (evType === 'ports_changed' || Array.isArray(p.ports)) {
+      if (bid) {
+        state.blockPorts.set(bid, p.ports || []);
+        renderPorts();
+        return;
+      }
+    }
+    if (evType === 'title_changed' && bid && typeof p.title === 'string') {
+      state.blockTitles.set(bid, p.title);
+      updatePaneHeader(bid);
+      return;
+    }
+    if (evType === 'desktop_notification' && state.notifyEnabled) {
+      showNotification(p.title || 'Rex', p.body || '');
+      return;
+    }
+    if (evType === 'bell') {
+      return;
+    }
+
+    scheduleRefresh(sid || state.activeSessionId);
+  }
+
+  function showNotification(title, body) {
+    if ('Notification' in window && Notification.permission === 'granted') {
+      try { new Notification(title, { body }); } catch {}
+    }
+  }
+
+  function renderSidebar() {
+    const list = $('session-list');
+    list.replaceChildren();
+    for (const s of state.sessions) {
+      const item = document.createElement('div');
+      item.className = 'session-item' + (s.session_id === state.activeSessionId ? ' active' : '');
+
+      const view = state.views.get(s.session_id);
+      const bids = view ? (view.windows || []).flatMap(windowBlocks).map(b => b.block_id) : [];
+      const st = aggregateStatus(bids);
+
+      const dot = document.createElement('span');
+      dot.className = 'dot ' + (st ? st.state : 'idle');
+      item.appendChild(dot);
+
+      const name = document.createElement('span');
+      name.className = 'session-name';
+      name.textContent = s.label || s.session_id.slice(0, 14);
+      item.appendChild(name);
+
+      const acts = document.createElement('div');
+      acts.className = 'session-actions';
+
+      const btnRen = document.createElement('button');
+      btnRen.className = 'mini-btn';
+      btnRen.textContent = '✎';
+      btnRen.title = '이름 변경';
+      btnRen.onclick = async e => {
+        e.stopPropagation();
+        const next = prompt('세션 이름:', s.label || '');
+        if (next && next.trim()) {
+          await rpc('session.set_label', { session_id: s.session_id, label: next.trim() });
+          await refreshSessions();
+        }
+      };
+
+      const btnDel = document.createElement('button');
+      btnDel.className = 'mini-btn';
+      btnDel.textContent = '×';
+      btnDel.title = '세션 삭제';
+      btnDel.onclick = async e => {
+        e.stopPropagation();
+        if (!confirm(`세션 "${s.label || s.session_id}"을 닫을까요?`)) return;
+        await rpc('session.destroy', { session_id: s.session_id });
+        await refreshSessions();
+        if (state.activeSessionId) await selectSession(state.activeSessionId);
+        else renderWorkspace();
+      };
+
+      acts.append(btnRen, btnDel);
+      item.appendChild(acts);
+      item.onclick = () => selectSession(s.session_id);
+      list.appendChild(item);
+    }
+  }
+
+  function renderTabs() {
+    const bar = $('tabs');
+    bar.replaceChildren();
+    const view = state.views.get(state.activeSessionId);
+    if (!view) return;
+
+    for (const w of (view.windows || [])) {
+      const tab = document.createElement('div');
+      tab.className = 'tab' + (w.window_id === state.activeWindowId ? ' active' : '');
+
+      const st = aggregateStatus(windowBlocks(w).map(b => b.block_id));
+      if (st && st.state !== 'idle') {
+        const dot = document.createElement('span');
+        dot.className = 'dot ' + st.state;
+        tab.appendChild(dot);
+      }
+
+      const label = document.createElement('span');
+      label.textContent = w.label || 'Tab';
+      tab.appendChild(label);
+
+      const close = document.createElement('button');
+      close.className = 'tab-close';
+      close.textContent = '×';
+      close.title = '탭 닫기';
+      close.onclick = async e => {
+        e.stopPropagation();
+        await rpc('session.close_window', { session_id: state.activeSessionId, window_id: w.window_id });
+        await refreshView(state.activeSessionId);
+      };
+      tab.appendChild(close);
+
+      tab.onclick = async () => {
+        state.activeWindowId = w.window_id;
+        state.zoomedBlockId = null;
+        state.focusedBlockId = w.focused_block_id || firstBlockInWindow(w);
+        rpc('session.focus_window', { session_id: state.activeSessionId, window_id: w.window_id }).catch(() => {});
+        renderTabs();
+        renderWorkspace();
+        renderPorts();
+      };
+      tab.ondblclick = async () => {
+        const next = prompt('탭 이름:', w.label || '');
+        if (next && next.trim()) {
+          await rpc('session.set_window_label', { session_id: state.activeSessionId, window_id: w.window_id, label: next.trim() });
+          await refreshView(state.activeSessionId);
+        }
+      };
+
+      bar.appendChild(tab);
+    }
+  }
+
+  function renderPorts() {
+    const bar = $('ports-bar');
+    bar.replaceChildren();
+    const view = state.views.get(state.activeSessionId);
+    if (!view) return;
+    const win = (view.windows || []).find(w => w.window_id === state.activeWindowId);
+    if (!win) return;
+    const seen = new Set();
+    for (const b of windowBlocks(win)) {
+      for (const p of (state.blockPorts.get(b.block_id) || [])) {
+        if (seen.has(p.port)) continue;
+        seen.add(p.port);
+        const badge = document.createElement('span');
+        badge.className = 'port-badge';
+        badge.textContent = `:${p.port}`;
+        badge.title = `${p.address}:${p.port}`;
+        bar.appendChild(badge);
+      }
+    }
+  }
+
+  function leftmostBlock(node) {
+    if (!node) return null;
+    if (node.block_id) return node.block_id;
+    if (node.split) return leftmostBlock(node.split.before) || leftmostBlock(node.split.after);
+    return null;
+  }
+
+  function renderWorkspace() {
+    const wsEl = $('workspace');
+    const view = state.views.get(state.activeSessionId);
+    const win = view && (view.windows || []).find(w => w.window_id === state.activeWindowId);
+
+    if (!win) {
+      teardownUnusedPanes(new Set());
+      wsEl.replaceChildren($('empty-state') || makeEmpty());
+      return;
+    }
+
+    const blockMap = new Map();
+    for (const b of windowBlocks(win)) blockMap.set(b.block_id, b);
+
+    const visibleIds = new Set();
+    const tiled = (win.layers || []).find(l => l.kind === 'tiled') || (win.layers || [])[0];
+    if (!tiled || !tiled.layout) {
+      teardownUnusedPanes(new Set());
+      wsEl.replaceChildren(makeEmpty('열려 있는 패인이 없습니다.'));
+      return;
+    }
+
+    let rootEl;
+    if (state.zoomedBlockId && blockMap.has(state.zoomedBlockId)) {
+      visibleIds.add(state.zoomedBlockId);
+      rootEl = buildPaneEl(state.activeSessionId, blockMap.get(state.zoomedBlockId));
+    } else {
+      rootEl = buildLayoutEl(state.activeSessionId, tiled.layout, blockMap, visibleIds);
+    }
+
+    teardownUnusedPanes(visibleIds);
+    wsEl.replaceChildren(rootEl);
+
+    for (const id of visibleIds) {
+      ensurePaneMounted(state.activeSessionId, id);
+    }
+    focusActiveTerminal();
+  }
+
+  function makeEmpty(text) {
+    const d = document.createElement('div');
+    d.id = 'empty-state';
+    d.className = 'empty';
+    d.textContent = text || '세션을 선택하거나 새 세션을 만드세요.';
+    return d;
+  }
+
+  function buildLayoutEl(sessionId, node, blockMap, visibleIds) {
+    if (node.block_id) {
+      visibleIds.add(node.block_id);
+      const b = blockMap.get(node.block_id) || { block_id: node.block_id, label: 'terminal' };
+      return buildPaneEl(sessionId, b);
+    }
+    const sp = node.split;
+    if (!sp) return makeEmpty();
+
+    const dir = sp.direction === 'vertical' ? 'vertical' : 'horizontal';
+    const box = document.createElement('div');
+    box.className = `split-box ${dir}`;
+
+    const beforeWrap = document.createElement('div');
+    beforeWrap.className = 'split-child';
+    beforeWrap.style.flex = `${sp.ratio} 1 0%`;
+    beforeWrap.appendChild(buildLayoutEl(sessionId, sp.before, blockMap, visibleIds));
+
+    const divider = document.createElement('div');
+    divider.className = 'split-divider';
+
+    const afterWrap = document.createElement('div');
+    afterWrap.className = 'split-child';
+    afterWrap.style.flex = `${1 - sp.ratio} 1 0%`;
+    afterWrap.appendChild(buildLayoutEl(sessionId, sp.after, blockMap, visibleIds));
+
+    divider.onpointerdown = e => {
+      if (state.observeOnly) return;
+      e.preventDefault();
+      divider.setPointerCapture(e.pointerId);
+      const rect = box.getBoundingClientRect();
+      let ratio = sp.ratio;
+      const onMove = mv => {
+        const raw = dir === 'horizontal'
+          ? (mv.clientX - rect.left) / rect.width
+          : (mv.clientY - rect.top) / rect.height;
+        ratio = Math.max(0.1, Math.min(0.9, raw));
+        beforeWrap.style.flex = `${ratio} 1 0%`;
+        afterWrap.style.flex = `${1 - ratio} 1 0%`;
+      };
+      const onUp = () => {
+        divider.removeEventListener('pointermove', onMove);
+        divider.removeEventListener('pointerup', onUp);
+        const beforeId = leftmostBlock(sp.before);
+        const afterId = leftmostBlock(sp.after);
+        if (beforeId && afterId) {
+          rpc('session.resize_pane', {
+            session_id: sessionId,
+            before_block_id: beforeId,
+            after_block_id: afterId,
+            direction: dir,
+            ratio,
+          }).catch(() => {});
+        }
+      };
+      divider.addEventListener('pointermove', onMove);
+      divider.addEventListener('pointerup', onUp);
+    };
+
+    box.append(beforeWrap, divider, afterWrap);
+    return box;
+  }
+
+  function buildPaneEl(sessionId, block) {
+    const bid = block.block_id;
+    let rec = state.panes.get(bid);
+    if (!rec) {
+      const el = document.createElement('div');
+      el.className = 'pane';
+      el.dataset.blockId = bid;
+
+      const head = document.createElement('div');
+      head.className = 'pane-head';
+
+      const dot = document.createElement('span');
+      dot.className = 'dot idle';
+      const title = document.createElement('span');
+      title.className = 'pane-title';
+      const status = document.createElement('span');
+      status.className = 'pane-status';
+      status.hidden = true;
+      const sp = document.createElement('span');
+      sp.className = 'spacer';
+
+      const mkBtn = (txt, tip, fn) => {
+        const b = document.createElement('button');
+        b.className = 'mini-btn';
+        b.textContent = txt;
+        b.title = tip;
+        b.onclick = e => { e.stopPropagation(); fn(); };
+        return b;
+      };
+
+      const btnSplitR = mkBtn('◫', '오른쪽 분할 (Alt+D)', () => splitBlock(bid, 'right'));
+      const btnSplitD = mkBtn('⬓', '아래 분할 (Alt+Shift+D)', () => splitBlock(bid, 'below'));
+      const btnZoom = mkBtn('⤢', '줌 토글 (Alt+Z)', () => toggleZoom(bid));
+      const btnClose = mkBtn('×', '패인 닫기 (Alt+W)', () => closeBlock(bid));
+
+      head.append(dot, title, status, sp, btnSplitR, btnSplitD, btnZoom, btnClose);
+
+      const body = document.createElement('div');
+      body.className = 'pane-body';
+
+      el.append(head, body);
+      el.onmousedown = () => focusBlock(bid);
+
+      rec = {
+        blockId: bid,
+        sessionId,
+        label: block.label || 'terminal',
+        el,
+        dot,
+        title,
+        status,
+        body,
+        wt: null,
+        writing: 0,
+        ro: null,
+        mounted: false,
+        lastCols: 0,
+        lastRows: 0,
+      };
+      state.panes.set(bid, rec);
+    }
+
+    rec.sessionId = sessionId;
+    rec.label = block.label || rec.label;
+    rec.el.classList.toggle('focused', bid === state.focusedBlockId);
+    updatePaneHeader(bid);
+    return rec.el;
+  }
+
+  function updatePaneHeader(blockId) {
+    const rec = state.panes.get(blockId);
+    if (!rec) return;
+    const t = state.blockTitles.get(blockId);
+    rec.title.textContent = t ? `${rec.label} — ${t}` : rec.label;
+    const st = state.blockStatus.get(blockId);
+    if (st && st.state && st.state !== 'idle') {
+      rec.dot.className = 'dot ' + st.state;
+      rec.status.hidden = false;
+      rec.status.className = 'pane-status ' + st.state;
+      rec.status.textContent = st.msg ? `${st.state}: ${st.msg}` : st.state;
+      rec.status.title = st.msg || st.state;
+    } else {
+      rec.dot.className = 'dot idle';
+      rec.status.hidden = true;
+    }
+  }
+
+  async function ensurePaneMounted(sessionId, blockId) {
+    const rec = state.panes.get(blockId);
+    if (!rec || rec.mounted) return;
+    rec.mounted = true;
+
+    const core = await getGhosttyCore();
+    const { WTerm } = window.RexWterm;
+    const wt = new WTerm(rec.body, {
+      core,
+      cols: 80,
+      rows: 24,
+      autoResize: false,
+      cursorBlink: true,
+      scrollbackLines: 10000,
+      onData: d => {
+        if (rec.writing > 0 || state.observeOnly) return;
+        sendWS({ t: 'write', session_id: rec.sessionId, block_id: blockId, data: d });
+      },
+      onBinary: () => {},
+    });
+    await wt.init();
+
+    if (wt.bridge && typeof wt.bridge.getResponse === 'function') {
+      const orig = wt.bridge.getResponse.bind(wt.bridge);
+      wt.bridge.getResponse = () => {
+        while (orig() !== null) {}
+        return null;
+      };
+    }
+
+    rec.wt = wt;
+
+    let resizeTimer = null;
+    const fitPane = () => {
+      if (!rec.wt || !rec.body.isConnected) return;
+      const rect = rec.body.getBoundingClientRect();
+      if (rect.width < 40 || rect.height < 40) return;
+      let cw = 8.4, ch = 18;
+      try {
+        const m = rec.wt._measureCharSize && rec.wt._measureCharSize();
+        if (m && m.charWidth > 0 && m.rowHeight > 0) {
+          cw = m.charWidth;
+          ch = m.rowHeight;
+        }
+      } catch {}
+      const cols = Math.max(20, Math.floor((rect.width - 8) / cw));
+      const rows = Math.max(5, Math.floor((rect.height - 8) / ch));
+      if (cols === rec.lastCols && rows === rec.lastRows) return;
+      rec.lastCols = cols;
+      rec.lastRows = rows;
+      try { rec.wt.resize(cols, rows); } catch {}
+      if (!state.observeOnly) {
+        blockMethod(rec.sessionId, blockId, 'resize', {
+          columns: cols,
+          rows: rows,
+        }).catch(() => {});
+      }
+    };
+
+    rec.ro = new ResizeObserver(() => {
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(fitPane, 80);
+    });
+    rec.ro.observe(rec.body);
+    setTimeout(fitPane, 50);
+
+    sendWS({ t: 'open_stream', session_id: sessionId, block_id: blockId });
+  }
+
+  function teardownUnusedPanes(keepIds) {
+    for (const [id, rec] of state.panes) {
+      if (keepIds.has(id)) continue;
+      sendWS({ t: 'close_stream', block_id: id });
+      if (rec.ro) rec.ro.disconnect();
+      if (rec.wt && rec.wt.destroy) {
+        try { rec.wt.destroy(); } catch {}
+      }
+      state.panes.delete(id);
+    }
+  }
+
+  function focusBlock(blockId) {
+    state.focusedBlockId = blockId;
+    for (const [id, rec] of state.panes) {
+      rec.el.classList.toggle('focused', id === blockId);
+    }
+    focusActiveTerminal();
+    if (!state.observeOnly && state.activeSessionId) {
+      rpc('session.focus_block', { session_id: state.activeSessionId, block_id: blockId }).catch(() => {});
+      rpc('session.own_block', { session_id: state.activeSessionId, block_ids: [blockId] }).catch(() => {});
+    }
+  }
+
+  function focusActiveTerminal() {
+    const rec = state.panes.get(state.focusedBlockId);
+    if (rec && rec.wt && rec.wt.focus) {
+      try { rec.wt.focus(); } catch {}
+    }
+  }
+
+  async function splitBlock(blockId, side) {
+    if (!state.activeSessionId || state.observeOnly) return;
+    const direction = (side === 'below' || side === 'above') ? 'vertical' : 'horizontal';
+    const pos = (side === 'left' || side === 'above') ? 'before' : 'after';
+    await rpc('session.new_split', {
+      session_id: state.activeSessionId,
+      anchor_id: blockId,
+      direction,
+      side: pos,
+      ratio: 0.5,
+      focus: true,
+      layout: { block: { flavor: 'com.superlogical.terminal.shell' } },
+    });
+    await refreshView(state.activeSessionId);
+  }
+
+  async function toggleZoom(blockId) {
+    if (!state.activeSessionId) return;
+    state.zoomedBlockId = state.zoomedBlockId === blockId ? null : blockId;
+    if (!state.observeOnly) {
+      rpc('session.zoom_block', {
+        session_id: state.activeSessionId,
+        window_id: state.activeWindowId,
+        block_id: blockId,
+        zoom: state.zoomedBlockId !== null,
+      }).catch(() => {});
+    }
+    renderWorkspace();
+  }
+
+  async function closeBlock(blockId) {
+    if (!state.activeSessionId || state.observeOnly) return;
+    await rpc('block.close', { session_id: state.activeSessionId, block_id: blockId });
+    if (state.zoomedBlockId === blockId) state.zoomedBlockId = null;
+    await refreshView(state.activeSessionId);
+  }
+
+  $('btn-new-session').onclick = async () => {
+    const label = prompt('새 세션 이름 (비우면 자동):', '');
+    if (label === null) return;
+    const payload = {
+      initial_windows: [{ window_label: 'Terminal', layout: { block: { flavor: 'com.superlogical.terminal.shell' } } }],
+    };
+    if (label.trim()) payload.label = label.trim();
+    const res = await rpc('session.create', payload);
+    await refreshSessions();
+    if (res && res.session_id) await selectSession(res.session_id);
+  };
+
+  $('btn-new-tab').onclick = async () => {
+    if (!state.activeSessionId) return;
+    const res = await rpc('session.new_window', {
+      session_id: state.activeSessionId,
+      focus: true,
+      layout: { block: { flavor: 'com.superlogical.terminal.shell' } },
+    });
+    if (res && res.window_id) state.activeWindowId = res.window_id;
+    await refreshView(state.activeSessionId);
+  };
+
+  $('btn-toggle-sb').onclick = () => $('sidebar').classList.toggle('collapsed');
+
+  $('btn-observe').onclick = () => {
+    state.observeOnly = !state.observeOnly;
+    $('btn-observe').classList.toggle('active', state.observeOnly);
+    $('btn-observe').textContent = state.observeOnly ? '관찰 ON' : '관찰 OFF';
+  };
+
+  $('btn-notify').onclick = async () => {
+    if (!state.notifyEnabled && 'Notification' in window && Notification.permission === 'default') {
+      await Notification.requestPermission();
+    }
+    state.notifyEnabled = !state.notifyEnabled;
+    $('btn-notify').classList.toggle('active', state.notifyEnabled);
+    $('btn-notify').textContent = state.notifyEnabled ? '알림 ON' : '알림 OFF';
+  };
+
+  $('btn-help').onclick = () => $('help-dialog').showModal();
+  $('btn-help-close').onclick = () => $('help-dialog').close();
+
+  window.addEventListener('keydown', e => {
+    if (!e.altKey || e.ctrlKey || e.metaKey) return;
+    if (e.key >= '1' && e.key <= '9') {
+      const view = state.views.get(state.activeSessionId);
+      const wins = (view && view.windows) || [];
+      const idx = Number(e.key) - 1;
+      if (wins[idx]) {
+        e.preventDefault();
+        state.activeWindowId = wins[idx].window_id;
+        state.zoomedBlockId = null;
+        state.focusedBlockId = wins[idx].focused_block_id || firstBlockInWindow(wins[idx]);
+        renderTabs();
+        renderWorkspace();
+      }
+    } else if (e.key.toLowerCase() === 't') {
+      e.preventDefault();
+      $('btn-new-tab').click();
+    } else if (e.key.toLowerCase() === 'd' && state.focusedBlockId) {
+      e.preventDefault();
+      splitBlock(state.focusedBlockId, e.shiftKey ? 'below' : 'right');
+    } else if (e.key.toLowerCase() === 'z' && state.focusedBlockId) {
+      e.preventDefault();
+      toggleZoom(state.focusedBlockId);
+    } else if (e.key.toLowerCase() === 'w' && state.focusedBlockId) {
+      e.preventDefault();
+      closeBlock(state.focusedBlockId);
+    }
+  });
+
+  connectWS();
+})();

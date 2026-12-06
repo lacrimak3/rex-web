@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <title>Rex Web</title>
+  <link rel="stylesheet" href="vendor/wterm.css">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <div id="app">
+    <aside id="sidebar">
+      <div class="sb-head">
+        <div class="sb-brand">
+          <span class="sb-title">Rex</span>
+        </div>
+        <button id="btn-new-session" class="icon-btn" title="새 세션">+</button>
+      </div>
+      <div id="session-list" class="sb-list"></div>
+      <div class="sb-foot">
+        <div class="conn-row">
+          <span id="conn-dot" class="dot offline"></span>
+          <span id="conn-label" class="muted">연결 중...</span>
+        </div>
+        <div class="sb-actions">
+          <button id="btn-observe" class="pill-btn" title="읽기 전용(관찰) 모드">관찰 OFF</button>
+          <button id="btn-notify" class="pill-btn" title="브라우저 알림">알림 OFF</button>
+        </div>
+      </div>
+    </aside>
+
+    <div id="main">
+      <header id="tabbar">
+        <button id="btn-toggle-sb" class="icon-btn" title="사이드바 토글">☰</button>
+        <div id="tabs" class="tabs"></div>
+        <button id="btn-new-tab" class="icon-btn" title="새 탭 (Alt+T)">+</button>
+        <div class="spacer"></div>
+        <div id="ports-bar" class="ports-bar"></div>
+        <button id="btn-help" class="icon-btn" title="단축키">?</button>
+      </header>
+
+      <main id="workspace">
+        <div id="empty-state" class="empty">세션을 선택하거나 새 세션을 만드세요.</div>
+      </main>
+    </div>
+  </div>
+
+  <dialog id="help-dialog">
+    <div class="dlg-head">
+      <h2>단축키</h2>
+      <button id="btn-help-close" class="icon-btn">×</button>
+    </div>
+    <ul class="shortcut-list">
+      <li><kbd>Alt</kbd>+<kbd>1..9</kbd> 탭 전환</li>
+      <li><kbd>Alt</kbd>+<kbd>T</kbd> 새 탭 열기</li>
+      <li><kbd>Alt</kbd>+<kbd>D</kbd> 오른쪽으로 패인 분할</li>
+      <li><kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd> 아래로 패인 분할</li>
+      <li><kbd>Alt</kbd>+<kbd>Z</kbd> 포커스 패인 줌 / 복원</li>
+      <li><kbd>Alt</kbd>+<kbd>W</kbd> 포커스 패인 닫기</li>
+    </ul>
+  </dialog>
+
+  <script src="vendor/wterm.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

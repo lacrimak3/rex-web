@@ -2,7 +2,7 @@
 
 This workspace develops `rex-web`, a pure-Go single-binary web client for Rex with embedded Ghostty WASM (`wterm`).
 
-- Build: `CGO_ENABLED=0 go build -o ./rex-web .`
+- Build: `CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ~/.local/bin/rex-web .`
 - Test: `go test ./...`
 
 ## CTM

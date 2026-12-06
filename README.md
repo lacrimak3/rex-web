@@ -17,8 +17,8 @@ Rex 서버에 연결해 브라우저에서 세션·탭·분할 패인을 제어�
 ## 빌드 및 실행
 
 ```sh
-CGO_ENABLED=0 go build -o ./rex-web .
-./rex-web
+CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ~/.local/bin/rex-web .
+rex-web
 ```
 
 실행 시 출력되는 `http://127.0.0.1:7696/?token=<토큰>` 주소로 접속하거나, `/login` 화면에 토큰을 붙여넣어 인증합니다.
@@ -30,7 +30,7 @@ mkdir -p -m 700 ~/.config/rex-web
 openssl rand -hex 24 > ~/.config/rex-web/token
 chmod 600 ~/.config/rex-web/token
 
-./rex-web --listen 127.0.0.1:7696 --token-file ~/.config/rex-web/token
+rex-web --listen 127.0.0.1:7696 --token-file ~/.config/rex-web/token
 ```
 
 ### 주요 옵션

@@ -35,7 +35,7 @@
     blockTitles: new Map(),
 
     panes: new Map(),
-    ghosttyCorePromise: null,
+    lastLayoutKey: null,
   };
 
   function b64ToBytes(b64) {
@@ -45,12 +45,9 @@
     return out;
   }
 
-  async function getGhosttyCore() {
-    if (!state.ghosttyCorePromise) {
-      const { GhosttyCore } = window.RexWterm;
-      state.ghosttyCorePromise = GhosttyCore.load({ wasmPath: appPath('vendor/ghostty-vt.wasm') });
-    }
-    return state.ghosttyCorePromise;
+  async function createGhosttyCore() {
+    const { GhosttyCore } = window.RexWterm;
+    return GhosttyCore.load({ wasmPath: appPath('vendor/ghostty-vt.wasm') });
   }
 
   function sendWS(obj) {
@@ -293,57 +290,131 @@
   }
 
   let viewRefreshTimer = null;
-  function scheduleRefresh(sessionId) {
+  let pendingRefreshSessions = false;
+  let pendingRefreshViewSid = null;
+  function scheduleRefresh(sessionId, needSessions = true) {
+    if (needSessions) pendingRefreshSessions = true;
+    if (sessionId) pendingRefreshViewSid = sessionId;
     clearTimeout(viewRefreshTimer);
     viewRefreshTimer = setTimeout(async () => {
-      await refreshSessions();
-      if (sessionId && sessionId === state.activeSessionId) {
-        await refreshView(sessionId);
+      const doSessions = pendingRefreshSessions;
+      const sid = pendingRefreshViewSid;
+      pendingRefreshSessions = false;
+      pendingRefreshViewSid = null;
+      const prevActive = state.activeSessionId;
+      if (doSessions) await refreshSessions();
+      if (state.activeSessionId !== prevActive) {
+        if (state.activeSessionId) await selectSession(state.activeSessionId);
+        else {
+          renderTabs();
+          renderWorkspace();
+          renderPorts();
+        }
+      } else if (sid && sid === state.activeSessionId) {
+        await refreshView(sid);
       }
     }, 80);
   }
 
+  function applyProgramStatus(bid, records) {
+    const prev = state.blockStatus.get(bid);
+    updateBlockStatus(bid, records);
+    const cur = state.blockStatus.get(bid);
+    if (state.notifyEnabled && cur && (!prev || prev.state !== cur.state)) {
+      if (cur.state === 'blocked' || cur.state === 'done' || cur.state === 'error') {
+        showNotification(`Rex (${cur.state})`, cur.msg || cur.title || cur.app || '상태 변경');
+      }
+    }
+  }
+
   function handleRexEvent(ev) {
     if (!ev || !ev.payload) return;
-    const p = ev.payload;
-    const evType = ev.event || p.type || '';
-    const sid = ev.session_id || p.session_id;
-    const bid = ev.block_id || p.block_id;
+    const top = ev.payload;
+    const topType = top.type || ev.event || '';
+    const topPayload = (top.payload && typeof top.payload === 'object') ? top.payload : top;
 
-    if (evType === 'program_status_changed' || p.records) {
-      if (bid && Array.isArray(p.records)) {
-        const prev = state.blockStatus.get(bid);
-        updateBlockStatus(bid, p.records);
-        const cur = state.blockStatus.get(bid);
-        if (state.notifyEnabled && cur && (!prev || prev.state !== cur.state)) {
-          if (cur.state === 'blocked' || cur.state === 'done' || cur.state === 'error') {
-            showNotification(`Rex (${cur.state})`, cur.msg || cur.title || cur.app || '상태 변경');
+    let sid = ev.session_id || topPayload.session_id || top.session_id || null;
+    let inner = top;
+    let innerType = topType;
+    let innerPayload = topPayload;
+    if (topType === 'session_event' && topPayload && topPayload.event) {
+      inner = topPayload.event;
+      innerType = inner.type || '';
+      innerPayload = (inner.payload && typeof inner.payload === 'object') ? inner.payload : inner;
+    }
+
+    if (innerType === 'block_event') {
+      const bid = innerPayload.block_id || ev.block_id || null;
+      const name = innerPayload.name || '';
+      const bp = (innerPayload.payload && typeof innerPayload.payload === 'object') ? innerPayload.payload : innerPayload;
+
+      if (name === 'title_changed' && bid && typeof bp.title === 'string') {
+        state.blockTitles.set(bid, bp.title);
+        updatePaneHeader(bid);
+        return;
+      }
+      if (name === 'ports_changed' && bid) {
+        state.blockPorts.set(bid, Array.isArray(bp.ports) ? bp.ports : []);
+        renderPorts();
+        return;
+      }
+      if (name === 'program_status_changed' || name === 'program_status_removed') {
+        if (bid) {
+          if (Array.isArray(bp.records)) {
+            applyProgramStatus(bid, bp.records);
+          } else if (sid) {
+            blockMethod(sid, bid, 'program_status', {})
+              .then(res => applyProgramStatus(bid, res && res.records))
+              .catch(() => {});
           }
         }
         return;
       }
+      if (name === 'desktop_notification' || name === 'kitty_desktop_notification') {
+        if (state.notifyEnabled) {
+          showNotification(bp.title || 'Rex', bp.body || '');
+        }
+        return;
+      }
+      return;
     }
-    if (evType === 'ports_changed' || Array.isArray(p.ports)) {
+
+    const bid = innerPayload.block_id || ev.block_id || null;
+    if (innerType === 'program_status_changed' || Array.isArray(innerPayload.records)) {
+      if (bid && Array.isArray(innerPayload.records)) {
+        applyProgramStatus(bid, innerPayload.records);
+        return;
+      }
+    }
+    if (innerType === 'ports_changed' || Array.isArray(innerPayload.ports)) {
       if (bid) {
-        state.blockPorts.set(bid, p.ports || []);
+        state.blockPorts.set(bid, innerPayload.ports || []);
         renderPorts();
         return;
       }
     }
-    if (evType === 'title_changed' && bid && typeof p.title === 'string') {
-      state.blockTitles.set(bid, p.title);
+    if (innerType === 'title_changed' && bid && typeof innerPayload.title === 'string') {
+      state.blockTitles.set(bid, innerPayload.title);
       updatePaneHeader(bid);
       return;
     }
-    if (evType === 'desktop_notification' && state.notifyEnabled) {
-      showNotification(p.title || 'Rex', p.body || '');
+    if (innerType === 'desktop_notification' && state.notifyEnabled) {
+      showNotification(innerPayload.title || 'Rex', innerPayload.body || '');
       return;
     }
-    if (evType === 'bell') {
+    if (innerType === 'bell' || innerType === 'block_owner_changed' || innerType === 'client_changed') {
       return;
     }
 
-    scheduleRefresh(sid || state.activeSessionId);
+    if (topType === 'session_created' || topType === 'session_destroyed' || topType === 'session_label_changed') {
+      scheduleRefresh(sid === state.activeSessionId ? sid : null, true);
+      return;
+    }
+    if (sid && sid !== state.activeSessionId) {
+      return;
+    }
+
+    scheduleRefresh(sid || state.activeSessionId, false);
   }
 
   function showNotification(title, body) {
@@ -489,12 +560,36 @@
     return null;
   }
 
+  function layoutNodeKey(node) {
+    if (!node) return '';
+    if (node.block_id) return `b:${node.block_id}`;
+    if (node.split) {
+      const dir = node.split.direction === 'vertical' ? 'v' : 'h';
+      const ratio = Number(node.split.ratio ?? 0.5).toFixed(4);
+      return `s:${dir}:${ratio}(${layoutNodeKey(node.split.before)},${layoutNodeKey(node.split.after)})`;
+    }
+    return '';
+  }
+
+  function collectLayoutBlockIds(node, out) {
+    if (!node) return;
+    if (node.block_id) {
+      out.add(node.block_id);
+      return;
+    }
+    if (node.split) {
+      collectLayoutBlockIds(node.split.before, out);
+      collectLayoutBlockIds(node.split.after, out);
+    }
+  }
+
   function renderWorkspace() {
     const wsEl = $('workspace');
     const view = state.views.get(state.activeSessionId);
     const win = view && (view.windows || []).find(w => w.window_id === state.activeWindowId);
 
     if (!win) {
+      state.lastLayoutKey = null;
       teardownUnusedPanes(new Set());
       wsEl.replaceChildren($('empty-state') || makeEmpty());
       return;
@@ -503,24 +598,71 @@
     const blockMap = new Map();
     for (const b of windowBlocks(win)) blockMap.set(b.block_id, b);
 
-    const visibleIds = new Set();
     const tiled = (win.layers || []).find(l => l.kind === 'tiled') || (win.layers || [])[0];
     if (!tiled || !tiled.layout) {
+      state.lastLayoutKey = null;
       teardownUnusedPanes(new Set());
       wsEl.replaceChildren(makeEmpty('열려 있는 패인이 없습니다.'));
       return;
     }
 
+    const zoomed = Boolean(state.zoomedBlockId && blockMap.has(state.zoomedBlockId));
+    const visibleIds = new Set();
+    if (zoomed) visibleIds.add(state.zoomedBlockId);
+    else collectLayoutBlockIds(tiled.layout, visibleIds);
+
+    const nextLayoutKey = `${state.activeSessionId}|${state.activeWindowId}|${zoomed ? `z:${state.zoomedBlockId}` : layoutNodeKey(tiled.layout)}`;
+    const canReuseDOM = state.lastLayoutKey === nextLayoutKey &&
+      visibleIds.size > 0 &&
+      Array.from(visibleIds).every(id => {
+        const rec = state.panes.get(id);
+        return rec && rec.el && rec.el.isConnected && wsEl.contains(rec.el);
+      });
+
+    if (canReuseDOM) {
+      teardownUnusedPanes(visibleIds);
+      for (const id of visibleIds) {
+        const b = blockMap.get(id) || { block_id: id, label: 'terminal' };
+        buildPaneEl(state.activeSessionId, b);
+        ensurePaneMounted(state.activeSessionId, id);
+      }
+      return;
+    }
+
+    const savedScroll = new Map();
+    for (const id of visibleIds) {
+      const rec = state.panes.get(id);
+      if (rec && rec.wt && rec.body && rec.body.isConnected) {
+        const el = rec.body;
+        const atBottom = Boolean(rec.wt._pinnedToBottom) || (el.scrollHeight - el.scrollTop - el.clientHeight < 5);
+        savedScroll.set(id, { scrollTop: el.scrollTop, atBottom });
+      }
+    }
+
     let rootEl;
-    if (state.zoomedBlockId && blockMap.has(state.zoomedBlockId)) {
-      visibleIds.add(state.zoomedBlockId);
+    if (zoomed) {
       rootEl = buildPaneEl(state.activeSessionId, blockMap.get(state.zoomedBlockId));
     } else {
-      rootEl = buildLayoutEl(state.activeSessionId, tiled.layout, blockMap, visibleIds);
+      rootEl = buildLayoutEl(state.activeSessionId, tiled.layout, blockMap, new Set());
     }
 
     teardownUnusedPanes(visibleIds);
     wsEl.replaceChildren(rootEl);
+    state.lastLayoutKey = nextLayoutKey;
+
+    for (const [id, sc] of savedScroll) {
+      const rec = state.panes.get(id);
+      if (!rec || !rec.wt || !rec.body || !rec.body.isConnected) continue;
+      if (sc.atBottom) {
+        rec.wt._shouldScrollToBottom = true;
+        rec.body.scrollTop = rec.body.scrollHeight;
+      } else {
+        rec.wt._shouldScrollToBottom = false;
+        rec.body.scrollTop = sc.scrollTop;
+      }
+      if (typeof rec.wt._isScrolledToBottom === 'function') rec.wt._isScrolledToBottom();
+      if (typeof rec.wt._scheduleRender === 'function') rec.wt._scheduleRender();
+    }
 
     for (const id of visibleIds) {
       ensurePaneMounted(state.activeSessionId, id);
@@ -691,7 +833,11 @@
     if (!rec || rec.mounted) return;
     rec.mounted = true;
 
-    const core = await getGhosttyCore();
+    const core = await createGhosttyCore();
+    if (state.panes.get(blockId) !== rec) {
+      if (core && core.dispose) try { core.dispose(); } catch {}
+      return;
+    }
     const { WTerm } = window.RexWterm;
     const wt = new WTerm(rec.body, {
       core,
@@ -707,6 +853,11 @@
       onBinary: () => {},
     });
     await wt.init();
+    if (state.panes.get(blockId) !== rec) {
+      try { wt.destroy(); } catch {}
+      if (core && core.dispose) try { core.dispose(); } catch {}
+      return;
+    }
 
     if (wt.bridge && typeof wt.bridge.getResponse === 'function') {
       const orig = wt.bridge.getResponse.bind(wt.bridge);
@@ -716,6 +867,7 @@
       };
     }
 
+    rec.core = core;
     rec.wt = wt;
 
     let resizeTimer = null;
@@ -762,6 +914,9 @@
       if (rec.ro) rec.ro.disconnect();
       if (rec.wt && rec.wt.destroy) {
         try { rec.wt.destroy(); } catch {}
+      }
+      if (rec.core && rec.core.dispose) {
+        try { rec.core.dispose(); } catch {}
       }
       state.panes.delete(id);
     }

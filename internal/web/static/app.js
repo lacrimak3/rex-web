@@ -838,16 +838,16 @@
       tab.draggable = true;
       tab.dataset.windowId = w.window_id;
 
-      const st = aggregateStatus(windowBlocks(w).map(b => b.block_id));
-      if (st && st.state !== 'idle') {
-        const dot = document.createElement('span');
-        dot.className = 'dot ' + st.state;
-        tab.appendChild(dot);
-      }
-
       const label = document.createElement('span');
+      label.className = 'tab-label';
       label.textContent = w.label || 'Tab';
+      label.title = w.label || 'Tab';
       tab.appendChild(label);
+
+      const st = aggregateStatus(windowBlocks(w).map(b => b.block_id));
+      const dot = document.createElement('span');
+      dot.className = 'dot tab-dot ' + (st && st.state !== 'idle' ? st.state : 'empty');
+      tab.appendChild(dot);
 
       const close = document.createElement('button');
       close.className = 'tab-close';
@@ -859,6 +859,13 @@
         await refreshView(state.activeSessionId);
       };
       tab.appendChild(close);
+      tab.onauxclick = async e => {
+        if (e.button !== 1) return;
+        e.preventDefault();
+        e.stopPropagation();
+        await rpc('session.close_window', { session_id: state.activeSessionId, window_id: w.window_id });
+        await refreshView(state.activeSessionId);
+      };
 
       tab.onclick = async () => {
         state.activeWindowId = w.window_id;

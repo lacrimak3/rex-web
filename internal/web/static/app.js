@@ -503,7 +503,6 @@
       ok = execCopyFallback(text);
     }
     if (ok) {
-      if (!opts.silent) showToast('클립보드에 복사됨');
       return true;
     }
     showToast('자동 복사가 차단되었습니다', {

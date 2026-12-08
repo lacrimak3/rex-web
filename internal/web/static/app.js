@@ -375,6 +375,16 @@
         }
         return;
       }
+      if (name === 'clipboard_written') {
+        if (typeof bp.text === 'string' && bp.text.length > 0) {
+          copyTextToClipboard(bp.text, { dedupe: true });
+        } else if (bp.bytes > 0 && sid && bid) {
+          readRexClipboard(sid, bid, bp.id).then(text => {
+            if (text) copyTextToClipboard(text, { dedupe: true });
+          }).catch(() => {});
+        }
+        return;
+      }
       return;
     }
 
@@ -421,6 +431,220 @@
       try { new Notification(title, { body }); } catch {}
     }
   }
+
+  let toastTimer = null;
+  function hideToast() {
+    clearTimeout(toastTimer);
+    toastTimer = null;
+    const el = $('toast');
+    if (el) {
+      el.hidden = true;
+      el.replaceChildren();
+    }
+  }
+
+  function showToast(message, opts = {}) {
+    const el = $('toast');
+    if (!el) return;
+    clearTimeout(toastTimer);
+    el.replaceChildren();
+    const msg = document.createElement('span');
+    msg.textContent = message;
+    el.appendChild(msg);
+    if (opts.actionLabel && typeof opts.onAction === 'function') {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'toast-btn';
+      btn.textContent = opts.actionLabel;
+      btn.onclick = () => {
+        hideToast();
+        opts.onAction();
+      };
+      el.appendChild(btn);
+    }
+    el.hidden = false;
+    toastTimer = setTimeout(hideToast, opts.durationMs || 1600);
+  }
+
+  function execCopyFallback(text) {
+    const prevActive = document.activeElement;
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;pointer-events:none;';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch {}
+    ta.remove();
+    if (prevActive && typeof prevActive.focus === 'function' && prevActive.isConnected) {
+      try { prevActive.focus({ preventScroll: true }); } catch {}
+    }
+    return ok;
+  }
+
+  let lastCopied = { text: '', at: 0 };
+  async function copyTextToClipboard(text, opts = {}) {
+    if (!text) return false;
+    const now = Date.now();
+    if (opts.dedupe && text === lastCopied.text && now - lastCopied.at < 800) {
+      return true;
+    }
+    lastCopied = { text, at: now };
+
+    let ok = false;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      } catch {}
+    }
+    if (!ok) {
+      ok = execCopyFallback(text);
+    }
+    if (ok) {
+      if (!opts.silent) showToast('클립보드에 복사됨');
+      return true;
+    }
+    showToast('자동 복사가 차단되었습니다', {
+      actionLabel: '복사',
+      durationMs: 6000,
+      onAction: () => copyTextToClipboard(text, { dedupe: false }),
+    });
+    return false;
+  }
+
+  async function readRexClipboard(sessionId, blockId, copyId) {
+    let offset = 0;
+    let out = '';
+    const enc = new TextEncoder();
+    for (let i = 0; i < 32; i++) {
+      const args = { offset, max_bytes: 262144 };
+      if (typeof copyId === 'number' && copyId > 0) args.id = copyId;
+      const res = await blockMethod(sessionId, blockId, 'clipboard_read', args);
+      if (!res || typeof res.data !== 'string') break;
+      out += res.data;
+      if (res.eof || res.data.length === 0) break;
+      offset += enc.encode(res.data).length;
+      if (offset >= 4 * 1024 * 1024) break;
+    }
+    return out;
+  }
+
+  function getPaneSelectionText(rec) {
+    if (!rec) return '';
+    if (rec.wt && typeof rec.wt.getSelectionText === 'function') {
+      try {
+        const t = rec.wt.getSelectionText();
+        if (t) return t;
+      } catch {}
+    }
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed && rec.body && (rec.body.contains(sel.anchorNode) || rec.body.contains(sel.focusNode))) {
+      return sel.toString();
+    }
+    return '';
+  }
+
+  function sendPasteToPane(rec, text) {
+    if (!rec || !text) return;
+    if (rec.wt && rec.wt.input && typeof rec.wt.input.sendPaste === 'function') {
+      rec.wt.input.sendPaste(text);
+    } else {
+      sendWS({ t: 'write', session_id: rec.sessionId, block_id: rec.blockId, data: text });
+    }
+  }
+
+  async function pasteToPane(rec) {
+    if (!rec) return;
+    if (!navigator.clipboard || typeof navigator.clipboard.readText !== 'function') {
+      showToast('클립보드 읽기를 지원하지 않는 환경입니다 (Ctrl+V를 사용해 주세요)', { durationMs: 2500 });
+      return;
+    }
+    try {
+      const text = await navigator.clipboard.readText();
+      if (text) sendPasteToPane(rec, text);
+    } catch {
+      showToast('클립보드 읽기 권한이 필요합니다 (Ctrl+V를 사용해 주세요)', { durationMs: 2500 });
+    }
+    focusActiveTerminal();
+  }
+
+  function hideContextMenu() {
+    const menu = $('term-context-menu');
+    if (menu) {
+      menu.hidden = true;
+      menu.replaceChildren();
+    }
+  }
+
+  function openContextMenu(rec, clientX, clientY) {
+    const menu = $('term-context-menu');
+    if (!menu || !rec) return;
+    const selectedText = getPaneSelectionText(rec);
+
+    menu.replaceChildren();
+    const addItem = (label, hint, fn, disabled = false) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'ctx-item';
+      btn.disabled = disabled;
+      const lbl = document.createElement('span');
+      lbl.textContent = label;
+      btn.appendChild(lbl);
+      if (hint) {
+        const h = document.createElement('span');
+        h.className = 'ctx-hint';
+        h.textContent = hint;
+        btn.appendChild(h);
+      }
+      btn.onclick = async e => {
+        e.stopPropagation();
+        hideContextMenu();
+        await fn();
+      };
+      menu.appendChild(btn);
+    };
+    const addSep = () => {
+      const d = document.createElement('div');
+      d.className = 'ctx-sep';
+      menu.appendChild(d);
+    };
+
+    addItem('복사', 'Ctrl+Shift+C', async () => {
+      if (selectedText) await copyTextToClipboard(selectedText);
+      focusActiveTerminal();
+    }, !selectedText);
+    addItem('붙여넣기', 'Ctrl+Shift+V', () => pasteToPane(rec));
+    addItem('전체 선택', '', () => {
+      if (rec.wt && typeof rec.wt.selectAll === 'function') rec.wt.selectAll();
+    });
+    addItem('화면 지우기', '', () => {
+      blockMethod(rec.sessionId, rec.blockId, 'clear', {}).catch(() => {});
+      focusActiveTerminal();
+    });
+    addSep();
+    addItem('오른쪽 분할', 'Alt+D', () => splitBlock(rec.blockId, 'right'));
+    addItem('아래 분할', 'Alt+Shift+D', () => splitBlock(rec.blockId, 'below'));
+    addItem('패인 닫기', 'Alt+W', () => closeBlock(rec.blockId));
+
+    menu.hidden = false;
+    const mw = menu.offsetWidth || 180;
+    const mh = menu.offsetHeight || 220;
+    const left = Math.max(6, Math.min(clientX, window.innerWidth - mw - 6));
+    const top = Math.max(6, Math.min(clientY, window.innerHeight - mh - 6));
+    menu.style.left = `${left}px`;
+    menu.style.top = `${top}px`;
+  }
+
+  document.addEventListener('mousedown', e => {
+    const menu = $('term-context-menu');
+    if (menu && !menu.hidden && !menu.contains(e.target)) {
+      hideContextMenu();
+    }
+  });
+  window.addEventListener('blur', hideContextMenu);
+  window.addEventListener('resize', hideContextMenu);
 
   function renderSidebar() {
     const list = $('session-list');
@@ -845,7 +1069,23 @@
       body.className = 'pane-body';
 
       el.append(head, body);
-      el.onmousedown = () => focusBlock(bid);
+      el.onmousedown = e => {
+        if (e.button === 2 && getPaneSelectionText(rec)) return;
+        focusBlock(bid);
+      };
+      body.addEventListener('contextmenu', e => {
+        e.preventDefault();
+        const tracking = Boolean(
+          rec.wt && rec.wt.bridge &&
+          typeof rec.wt.bridge.mouseTracking === 'function' &&
+          rec.wt.bridge.mouseTracking() !== 0
+        );
+        if (tracking && !e.shiftKey) {
+          hideContextMenu();
+          return;
+        }
+        openContextMenu(rec, e.clientX, e.clientY);
+      });
 
       rec = {
         blockId: bid,
@@ -914,6 +1154,11 @@
         sendWS({ t: 'write', session_id: rec.sessionId, block_id: blockId, data: d });
       },
       onBinary: () => {},
+      onClipboardWrite: text => {
+        if (typeof text === 'string' && text.length > 0) {
+          copyTextToClipboard(text, { dedupe: true });
+        }
+      },
     });
     await wt.init();
     if (state.panes.get(blockId) !== rec) {
@@ -1188,6 +1433,42 @@
       setConnUI(true, state.label);
     }
   };
+
+  window.addEventListener('keydown', e => {
+    if (e.key === 'Escape') {
+      const menu = $('term-context-menu');
+      if (menu && !menu.hidden) {
+        e.preventDefault();
+        e.stopPropagation();
+        hideContextMenu();
+        focusActiveTerminal();
+        return;
+      }
+    }
+    if ($('new-session-dialog').open || $('help-dialog').open) return;
+    if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey) {
+      const k = e.key.toLowerCase();
+      if (k === 'c') {
+        const rec = state.panes.get(state.focusedBlockId);
+        if (rec && rec.body && rec.body.isConnected) {
+          e.preventDefault();
+          e.stopPropagation();
+          const text = getPaneSelectionText(rec);
+          if (text) copyTextToClipboard(text);
+        }
+        return;
+      }
+      if (k === 'v') {
+        const rec = state.panes.get(state.focusedBlockId);
+        if (rec && rec.body && rec.body.isConnected) {
+          e.preventDefault();
+          e.stopPropagation();
+          pasteToPane(rec);
+        }
+        return;
+      }
+    }
+  }, true);
 
   window.addEventListener('keydown', e => {
     if ($('new-session-dialog').open || $('help-dialog').open) return;

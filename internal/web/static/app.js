@@ -1171,9 +1171,9 @@
 
       const dot = document.createElement('span');
       dot.className = 'dot idle';
-      const title = document.createElement('span');
-      title.className = 'pane-title';
-      title.ondblclick = async e => {
+      const labelEl = document.createElement('span');
+      labelEl.className = 'pane-label';
+      labelEl.ondblclick = async e => {
         e.stopPropagation();
         const cur = rec.label || '';
         const next = prompt('패인 라벨:', cur);
@@ -1191,6 +1191,9 @@
           showToast(`라벨 변경 실패: ${err.message || err}`);
         }
       };
+      const title = document.createElement('span');
+      title.className = 'pane-title';
+      title.hidden = true;
       const status = document.createElement('span');
       status.className = 'pane-status';
       status.hidden = true;
@@ -1211,7 +1214,7 @@
       const btnZoom = mkBtn('⤢', '줌 토글 (Alt+Z)', () => toggleZoom(bid));
       const btnClose = mkBtn('×', '패인 닫기 (Alt+W)', () => closeBlock(bid));
 
-      head.append(dot, title, status, sp, btnSplitR, btnSplitD, btnZoom, btnClose);
+      head.append(dot, labelEl, title, status, sp, btnSplitR, btnSplitD, btnZoom, btnClose);
 
       const body = document.createElement('div');
       body.className = 'pane-body';
@@ -1241,6 +1244,7 @@
         label: block.label || 'terminal',
         el,
         dot,
+        labelEl,
         title,
         status,
         body,
@@ -1264,11 +1268,19 @@
   function updatePaneHeader(blockId) {
     const rec = state.panes.get(blockId);
     if (!rec) return;
-    const t = (state.blockTitles.get(blockId) || '').trim();
     const label = rec.label || 'shell';
-    const text = (t && t !== label) ? `${label} — ${t}` : label;
-    rec.title.textContent = text;
-    rec.title.title = `${text} (더블클릭하여 라벨 변경)`;
+    rec.labelEl.textContent = label;
+    rec.labelEl.title = `${label} (더블클릭하여 라벨 변경)`;
+    const t = (state.blockTitles.get(blockId) || '').trim();
+    if (t && t !== label) {
+      rec.title.textContent = t;
+      rec.title.title = t;
+      rec.title.hidden = false;
+    } else {
+      rec.title.textContent = '';
+      rec.title.title = '';
+      rec.title.hidden = true;
+    }
     const st = state.blockStatus.get(blockId);
     if (st && st.state && st.state !== 'idle') {
       rec.dot.className = 'dot ' + st.state;

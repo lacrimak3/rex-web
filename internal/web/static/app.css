@@ -415,15 +415,31 @@ html, body {
   font-size: 12px;
   user-select: none;
 }
-.pane-title {
+.pane-label {
+  flex-shrink: 0;
+  max-width: 40%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--muted);
+  font-weight: 500;
   cursor: pointer;
 }
-.pane.focused .pane-title { color: var(--text); font-weight: 500; }
+.pane-label:hover { color: var(--text); }
+.pane.focused .pane-label { color: var(--text); }
+.pane-title {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin-left: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #6e7378;
+  font-weight: 400;
+}
+.pane.focused .pane-title { color: var(--muted); }
 .pane-status {
+  flex-shrink: 0;
   font-size: 11px;
   padding: 1px 6px;
   border-radius: 999px;

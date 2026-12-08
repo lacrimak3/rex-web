@@ -1372,7 +1372,60 @@
     await refreshView(state.activeSessionId);
   };
 
-  $('btn-toggle-sb').onclick = () => $('sidebar').classList.toggle('collapsed');
+  const SIDEBAR_DEFAULT_W = 232;
+  const SIDEBAR_MIN_W = 150;
+  const SIDEBAR_MAX_W = 480;
+
+  function clampSidebarWidth(w) {
+    const maxW = Math.min(SIDEBAR_MAX_W, Math.max(SIDEBAR_MIN_W, window.innerWidth - 220));
+    return Math.round(Math.max(SIDEBAR_MIN_W, Math.min(maxW, w)));
+  }
+
+  function applySidebarWidth(w) {
+    $('sidebar').style.width = `${clampSidebarWidth(w)}px`;
+  }
+
+  if (localStorage.getItem('rexweb.sidebarCollapsed') === '1') {
+    $('sidebar').classList.add('collapsed');
+  }
+  const savedSbW = Number(localStorage.getItem('rexweb.sidebarWidth'));
+  if (Number.isFinite(savedSbW) && savedSbW >= SIDEBAR_MIN_W) {
+    applySidebarWidth(savedSbW);
+  }
+
+  $('btn-toggle-sb').onclick = () => {
+    const collapsed = $('sidebar').classList.toggle('collapsed');
+    localStorage.setItem('rexweb.sidebarCollapsed', collapsed ? '1' : '0');
+  };
+
+  const sbResizer = $('sidebar-resizer');
+  if (sbResizer) {
+    sbResizer.onpointerdown = e => {
+      if (e.button !== 0 || $('sidebar').classList.contains('collapsed')) return;
+      e.preventDefault();
+      sbResizer.setPointerCapture(e.pointerId);
+      sbResizer.classList.add('dragging');
+      let curW = $('sidebar').getBoundingClientRect().width;
+      const onMove = mv => {
+        curW = clampSidebarWidth(mv.clientX);
+        $('sidebar').style.width = `${curW}px`;
+      };
+      const finish = () => {
+        sbResizer.classList.remove('dragging');
+        sbResizer.removeEventListener('pointermove', onMove);
+        sbResizer.removeEventListener('pointerup', finish);
+        sbResizer.removeEventListener('pointercancel', finish);
+        localStorage.setItem('rexweb.sidebarWidth', String(Math.round(curW)));
+      };
+      sbResizer.addEventListener('pointermove', onMove);
+      sbResizer.addEventListener('pointerup', finish);
+      sbResizer.addEventListener('pointercancel', finish);
+    };
+    sbResizer.ondblclick = () => {
+      $('sidebar').style.width = `${SIDEBAR_DEFAULT_W}px`;
+      localStorage.removeItem('rexweb.sidebarWidth');
+    };
+  }
 
   function syncNotifyUI() {
     $('btn-notify').classList.toggle('active', state.notifyEnabled);

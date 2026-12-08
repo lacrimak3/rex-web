@@ -33,7 +33,8 @@ html, body {
 
 #sidebar {
   width: 232px;
-  min-width: 180px;
+  min-width: 150px;
+  max-width: 480px;
   background: var(--surface);
   border-right: 1px solid var(--border);
   display: flex;
@@ -41,6 +42,31 @@ html, body {
   flex-shrink: 0;
 }
 #sidebar.collapsed { display: none; }
+#sidebar.collapsed + .sb-resizer { display: none; }
+
+.sb-resizer {
+  width: 6px;
+  margin: 0 -3px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  position: relative;
+  z-index: 6;
+  user-select: none;
+}
+.sb-resizer::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 2px;
+  width: 2px;
+  background: transparent;
+  transition: background 0.12s;
+}
+.sb-resizer:hover::after,
+.sb-resizer.dragging::after {
+  background: #5f6368;
+}
 
 .sb-head {
   height: 40px;

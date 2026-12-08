@@ -1446,59 +1446,73 @@
       }
     }
     if ($('new-session-dialog').open || $('help-dialog').open) return;
-    if (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey) {
-      const k = e.key.toLowerCase();
-      if (k === 'c') {
-        const rec = state.panes.get(state.focusedBlockId);
-        if (rec && rec.body && rec.body.isConnected) {
-          e.preventDefault();
-          e.stopPropagation();
-          const text = getPaneSelectionText(rec);
-          if (text) copyTextToClipboard(text);
-        }
-        return;
-      }
-      if (k === 'v') {
-        const rec = state.panes.get(state.focusedBlockId);
-        if (rec && rec.body && rec.body.isConnected) {
-          e.preventDefault();
-          e.stopPropagation();
-          pasteToPane(rec);
-        }
-        return;
-      }
-    }
-  }, true);
 
-  window.addEventListener('keydown', e => {
-    if ($('new-session-dialog').open || $('help-dialog').open) return;
+    const code = e.code || '';
+    const key = (e.key || '').toLowerCase();
+
+    // Copy: Ctrl+Shift+C or Ctrl+Insert
+    const isCopy = (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && (code === 'KeyC' || key === 'c')) ||
+      (e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && code === 'Insert');
+    if (isCopy) {
+      const rec = state.panes.get(state.focusedBlockId);
+      if (rec && rec.body && rec.body.isConnected) {
+        e.preventDefault();
+        e.stopPropagation();
+        const text = getPaneSelectionText(rec);
+        if (text) copyTextToClipboard(text);
+      }
+      return;
+    }
+
+    // Paste: Ctrl+Shift+V or Shift+Insert
+    const isPaste = (e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && (code === 'KeyV' || key === 'v')) ||
+      (!e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && code === 'Insert');
+    if (isPaste) {
+      const rec = state.panes.get(state.focusedBlockId);
+      if (rec && rec.body && rec.body.isConnected) {
+        e.preventDefault();
+        e.stopPropagation();
+        pasteToPane(rec);
+      }
+      return;
+    }
+
+    // Workspace shortcuts (capture phase + e.code so wterm.js doesn't swallow them and Korean IME still works)
     if (!e.altKey || e.ctrlKey || e.metaKey) return;
-    if (e.key >= '1' && e.key <= '9') {
+    const digitMatch = /^Digit([1-9])$/.exec(code);
+    if (!e.shiftKey && (digitMatch || (key >= '1' && key <= '9'))) {
       const view = state.views.get(state.activeSessionId);
       const wins = (view && view.windows) || [];
-      const idx = Number(e.key) - 1;
+      const idx = Number(digitMatch ? digitMatch[1] : key) - 1;
       if (wins[idx]) {
         e.preventDefault();
+        e.stopPropagation();
         state.activeWindowId = wins[idx].window_id;
         state.zoomedBlockId = null;
         state.focusedBlockId = wins[idx].focused_block_id || firstBlockInWindow(wins[idx]);
+        rpc('session.focus_window', { session_id: state.activeSessionId, window_id: wins[idx].window_id }).catch(() => {});
         renderTabs();
         renderWorkspace();
+        renderPorts();
       }
-    } else if (e.key.toLowerCase() === 't') {
+    } else if (!e.shiftKey && (code === 'KeyT' || key === 't')) {
       e.preventDefault();
+      e.stopPropagation();
       $('btn-new-tab').click();
-    } else if (e.key.toLowerCase() === 'd' && state.focusedBlockId) {
+    } else if ((code === 'KeyD' || key === 'd') && state.focusedBlockId) {
       e.preventDefault();
+      e.stopPropagation();
       splitBlock(state.focusedBlockId, e.shiftKey ? 'below' : 'right');
-    } else if (e.key.toLowerCase() === 'z' && state.focusedBlockId) {
+    } else if (!e.shiftKey && (code === 'KeyZ' || key === 'z') && state.focusedBlockId) {
       e.preventDefault();
+      e.stopPropagation();
       toggleZoom(state.focusedBlockId);
-    } else if (e.key.toLowerCase() === 'w' && state.focusedBlockId) {
+    } else if (!e.shiftKey && (code === 'KeyW' || key === 'w') && state.focusedBlockId) {
       e.preventDefault();
+      e.stopPropagation();
       closeBlock(state.focusedBlockId);
     }
-  });
+  }, true);
 
   connectWS();
 })();

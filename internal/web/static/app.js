@@ -30,6 +30,8 @@
     zoomedBlockId: null,
 
     blockStatus: new Map(),
+    blockStatusRecords: new Map(),
+    ackedStatus: new Map(),
     blockPorts: new Map(),
     blockTitles: new Map(),
 
@@ -293,28 +295,110 @@
     }
   }
 
+  const ACKED_STATUS_KEY = 'rexweb.ackedStatus';
+  const STATUS_RANK = { blocked: 4, error: 3, working: 2, done: 1, idle: 0 };
+
+  function loadAckedStatus() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(ACKED_STATUS_KEY) || '{}');
+      if (raw && typeof raw === 'object') {
+        for (const [bid, keys] of Object.entries(raw)) {
+          if (Array.isArray(keys) && keys.length) {
+            state.ackedStatus.set(bid, new Set(keys.filter(k => typeof k === 'string')));
+          }
+        }
+      }
+    } catch {}
+  }
+
+  function saveAckedStatus() {
+    try {
+      const entries = Array.from(state.ackedStatus.entries()).slice(-100);
+      const out = {};
+      for (const [bid, set] of entries) {
+        if (set.size > 0) out[bid] = Array.from(set).slice(-16);
+      }
+      localStorage.setItem(ACKED_STATUS_KEY, JSON.stringify(out));
+    } catch {}
+  }
+
+  function isDismissibleStatus(rec) {
+    return Boolean(rec && (rec.state === 'done' || rec.state === 'error'));
+  }
+
+  function statusAckKey(rec) {
+    if (!rec) return '';
+    return `${rec.state}|${rec.updated_at || ''}|${rec.id || ''}|${rec.msg || ''}|${rec.title || ''}`;
+  }
+
+  loadAckedStatus();
+
+  function recomputeBlockStatus(blockId) {
+    const records = state.blockStatusRecords.get(blockId) || [];
+    const acked = state.ackedStatus.get(blockId);
+    let best = null;
+    for (const r of records) {
+      if (!r || !r.state) continue;
+      if (isDismissibleStatus(r) && acked && acked.has(statusAckKey(r))) continue;
+      if (!best || (STATUS_RANK[r.state] || 0) > (STATUS_RANK[best.state] || 0)) {
+        best = r;
+      }
+    }
+    if (!best) state.blockStatus.delete(blockId);
+    else state.blockStatus.set(blockId, best);
+  }
+
   function updateBlockStatus(blockId, records) {
     if (!records || !records.length) {
+      state.blockStatusRecords.delete(blockId);
       state.blockStatus.delete(blockId);
     } else {
-      const rank = { blocked: 4, error: 3, working: 2, done: 1, idle: 0 };
-      let best = records[0];
-      for (const r of records) {
-        if ((rank[r.state] || 0) > (rank[best.state] || 0)) best = r;
-      }
-      state.blockStatus.set(blockId, best);
+      state.blockStatusRecords.set(blockId, records);
+      recomputeBlockStatus(blockId);
     }
     renderSidebar();
     renderTabs();
     updatePaneHeader(blockId);
   }
 
+  function acknowledgeBlockStatus(blockId) {
+    if (!blockId) return;
+    const records = state.blockStatusRecords.get(blockId);
+    if (!records || !records.length) return;
+    let acked = state.ackedStatus.get(blockId);
+    let changed = false;
+    for (const r of records) {
+      if (!isDismissibleStatus(r)) continue;
+      const key = statusAckKey(r);
+      if (!acked) {
+        acked = new Set();
+        state.ackedStatus.set(blockId, acked);
+      }
+      if (!acked.has(key)) {
+        acked.add(key);
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    saveAckedStatus();
+    recomputeBlockStatus(blockId);
+    renderSidebar();
+    renderTabs();
+    updatePaneHeader(blockId);
+  }
+
+  function acknowledgeWindowStatus(win) {
+    if (!win) return;
+    for (const b of windowBlocks(win)) {
+      acknowledgeBlockStatus(b.block_id);
+    }
+  }
+
   function aggregateStatus(blockIds) {
-    const rank = { blocked: 4, error: 3, working: 2, done: 1, idle: 0 };
     let best = null;
     for (const id of blockIds) {
       const st = state.blockStatus.get(id);
-      if (st && (!best || (rank[st.state] || 0) > (rank[best.state] || 0))) best = st;
+      if (st && (!best || (STATUS_RANK[st.state] || 0) > (STATUS_RANK[best.state] || 0))) best = st;
     }
     return best;
   }
@@ -347,10 +431,11 @@
   }
 
   function applyProgramStatus(bid, records) {
-    const prev = state.blockStatus.get(bid);
+    const prevKey = statusAckKey(state.blockStatus.get(bid));
     updateBlockStatus(bid, records);
     const cur = state.blockStatus.get(bid);
-    if (state.notifyEnabled && cur && (!prev || prev.state !== cur.state)) {
+    const curKey = statusAckKey(cur);
+    if (state.notifyEnabled && cur && curKey !== prevKey) {
       if (cur.state === 'blocked' || cur.state === 'done' || cur.state === 'error') {
         showNotification(`Rex (${cur.state})`, cur.msg || cur.title || cur.app || '상태 변경');
       }
@@ -779,6 +864,7 @@
         state.activeWindowId = w.window_id;
         state.zoomedBlockId = null;
         state.focusedBlockId = w.focused_block_id || firstBlockInWindow(w);
+        acknowledgeWindowStatus(w);
         rpc('session.focus_window', { session_id: state.activeSessionId, window_id: w.window_id }).catch(() => {});
         renderTabs();
         renderWorkspace();
@@ -1181,6 +1267,7 @@
       scrollbackLines: 10000,
       onData: d => {
         if (rec.writing > 0) return;
+        acknowledgeBlockStatus(blockId);
         sendWS({ t: 'write', session_id: rec.sessionId, block_id: blockId, data: d });
       },
       onBinary: () => {},
@@ -1278,6 +1365,7 @@
     for (const [id, rec] of state.panes) {
       rec.el.classList.toggle('focused', id === blockId);
     }
+    acknowledgeBlockStatus(blockId);
     focusActiveTerminal();
     if (state.activeSessionId) {
       rpc('session.focus_block', { session_id: state.activeSessionId, block_id: blockId }).catch(() => {});
@@ -1573,6 +1661,7 @@
         state.activeWindowId = wins[idx].window_id;
         state.zoomedBlockId = null;
         state.focusedBlockId = wins[idx].focused_block_id || firstBlockInWindow(wins[idx]);
+        acknowledgeWindowStatus(wins[idx]);
         rpc('session.focus_window', { session_id: state.activeSessionId, window_id: wins[idx].window_id }).catch(() => {});
         renderTabs();
         renderWorkspace();

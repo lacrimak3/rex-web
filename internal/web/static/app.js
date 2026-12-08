@@ -838,16 +838,16 @@
       tab.draggable = true;
       tab.dataset.windowId = w.window_id;
 
+      const st = aggregateStatus(windowBlocks(w).map(b => b.block_id));
+      const dot = document.createElement('span');
+      dot.className = 'dot tab-dot ' + (st && st.state !== 'idle' ? st.state : 'empty');
+      tab.appendChild(dot);
+
       const label = document.createElement('span');
       label.className = 'tab-label';
       label.textContent = w.label || 'Tab';
       label.title = w.label || 'Tab';
       tab.appendChild(label);
-
-      const st = aggregateStatus(windowBlocks(w).map(b => b.block_id));
-      const dot = document.createElement('span');
-      dot.className = 'dot tab-dot ' + (st && st.state !== 'idle' ? st.state : 'empty');
-      tab.appendChild(dot);
 
       const close = document.createElement('button');
       close.className = 'tab-close';

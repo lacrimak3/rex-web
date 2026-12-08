@@ -226,14 +226,14 @@ html, body {
 
 .tab {
   position: relative;
-  flex: 1 1 200px;
-  width: 200px;
-  min-width: 120px;
-  max-width: 220px;
+  flex: 1 1 150px;
+  width: 150px;
+  min-width: 100px;
+  max-width: 165px;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 5px 8px 5px 12px;
+  padding: 5px 8px 5px 10px;
   border-radius: 7px;
   background: transparent;
   color: var(--muted);

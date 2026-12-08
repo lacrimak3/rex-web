@@ -177,13 +177,42 @@
     }
   }
 
+  function saveLastSessionId(sessionId) {
+    try {
+      if (sessionId) {
+        sessionStorage.setItem('rexweb.lastSessionId', sessionId);
+        localStorage.setItem('rexweb.lastSessionId', sessionId);
+      } else {
+        sessionStorage.removeItem('rexweb.lastSessionId');
+        localStorage.removeItem('rexweb.lastSessionId');
+      }
+    } catch {}
+  }
+
+  function pickInitialSessionId() {
+    const candidates = [];
+    try {
+      const tabSid = sessionStorage.getItem('rexweb.lastSessionId');
+      if (tabSid) candidates.push(tabSid);
+    } catch {}
+    try {
+      const lastSid = localStorage.getItem('rexweb.lastSessionId');
+      if (lastSid) candidates.push(lastSid);
+    } catch {}
+    for (const sid of candidates) {
+      if (state.sessions.some(s => s.session_id === sid)) return sid;
+    }
+    return state.sessions.length ? state.sessions[0].session_id : null;
+  }
+
   async function bootstrap() {
     try {
       await rpc('session.attach_all', { event_scope: 'all' });
     } catch {}
     await refreshSessions();
     if (!state.activeSessionId && state.sessions.length > 0) {
-      await selectSession(state.sessions[0].session_id);
+      const target = pickInitialSessionId();
+      if (target) await selectSession(target);
     } else if (state.activeSessionId) {
       await selectSession(state.activeSessionId);
     }
@@ -196,6 +225,7 @@
       state.activeSessionId = state.sessions.length ? state.sessions[0].session_id : null;
       state.activeWindowId = null;
       state.focusedBlockId = null;
+      saveLastSessionId(state.activeSessionId);
     }
     renderSidebar();
   }
@@ -203,6 +233,7 @@
   async function selectSession(sessionId) {
     state.activeSessionId = sessionId;
     state.zoomedBlockId = null;
+    saveLastSessionId(sessionId);
     try { await rpc('session.attach', { session_id: sessionId }); } catch {}
     await refreshView(sessionId);
     renderSidebar();

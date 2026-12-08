@@ -283,6 +283,13 @@
 
   async function fetchWindowMeta(sessionId, win) {
     for (const b of windowBlocks(win)) {
+      blockMethod(sessionId, b.block_id, 'title', {})
+        .then(res => {
+          if (res && typeof res.title === 'string') {
+            state.blockTitles.set(b.block_id, res.title);
+            updatePaneHeader(b.block_id);
+          }
+        }).catch(() => {});
       blockMethod(sessionId, b.block_id, 'program_status', {})
         .then(res => {
           updateBlockStatus(b.block_id, res && res.records);
@@ -1166,6 +1173,24 @@
       dot.className = 'dot idle';
       const title = document.createElement('span');
       title.className = 'pane-title';
+      title.ondblclick = async e => {
+        e.stopPropagation();
+        const cur = rec.label || '';
+        const next = prompt('패인 라벨:', cur);
+        if (next === null) return;
+        const trimmed = next.trim();
+        if (!trimmed || trimmed === cur) return;
+        try {
+          await rpc('session.set_block_label', {
+            session_id: rec.sessionId,
+            block_id: rec.blockId,
+            label: trimmed,
+          });
+          await refreshView(rec.sessionId);
+        } catch (err) {
+          showToast(`라벨 변경 실패: ${err.message || err}`);
+        }
+      };
       const status = document.createElement('span');
       status.className = 'pane-status';
       status.hidden = true;
@@ -1239,8 +1264,16 @@
   function updatePaneHeader(blockId) {
     const rec = state.panes.get(blockId);
     if (!rec) return;
-    const t = state.blockTitles.get(blockId);
-    rec.title.textContent = t ? `${rec.label} — ${t}` : rec.label;
+    const t = (state.blockTitles.get(blockId) || '').trim();
+    const isDefaultLabel = !rec.label || rec.label === 'shell' || rec.label === 'terminal';
+    let text;
+    if (t) {
+      text = (isDefaultLabel || t === rec.label) ? t : `${rec.label} — ${t}`;
+    } else {
+      text = rec.label || 'shell';
+    }
+    rec.title.textContent = text;
+    rec.title.title = `${text} (더블클릭하여 라벨 변경)`;
     const st = state.blockStatus.get(blockId);
     if (st && st.state && st.state !== 'idle') {
       rec.dot.className = 'dot ' + st.state;

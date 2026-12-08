@@ -413,12 +413,14 @@ html, body {
   gap: 6px;
   flex-shrink: 0;
   font-size: 12px;
+  user-select: none;
 }
 .pane-title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--muted);
+  cursor: pointer;
 }
 .pane.focused .pane-title { color: var(--text); font-weight: 500; }
 .pane-status {

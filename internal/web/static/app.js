@@ -1265,13 +1265,8 @@
     const rec = state.panes.get(blockId);
     if (!rec) return;
     const t = (state.blockTitles.get(blockId) || '').trim();
-    const isDefaultLabel = !rec.label || rec.label === 'shell' || rec.label === 'terminal';
-    let text;
-    if (t) {
-      text = (isDefaultLabel || t === rec.label) ? t : `${rec.label} — ${t}`;
-    } else {
-      text = rec.label || 'shell';
-    }
+    const label = rec.label || 'shell';
+    const text = (t && t !== label) ? `${label} — ${t}` : label;
     rec.title.textContent = text;
     rec.title.title = `${text} (더블클릭하여 라벨 변경)`;
     const st = state.blockStatus.get(blockId);

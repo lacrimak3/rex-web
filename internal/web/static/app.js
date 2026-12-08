@@ -867,6 +867,21 @@
       };
     }
 
+    if (wt.input && wt.input.textarea && typeof wt.input.syncInputPosition === 'function') {
+      const origSync = wt.input.syncInputPosition.bind(wt.input);
+      wt.input.syncInputPosition = () => {
+        origSync();
+        const ta = wt.input.textarea;
+        if (!ta || !wt.bridge) return;
+        const top = parseFloat(ta.style.top) || 0;
+        const rh = wt._rowHeight || 18;
+        const maxTop = Math.max(0, wt.bridge.getScrollbackCount() + wt.rows - 1) * rh + 8;
+        if (top > maxTop) {
+          wt.input.positionTextarea();
+        }
+      };
+    }
+
     rec.core = core;
     rec.wt = wt;
 

@@ -24,7 +24,6 @@
           <button id="conn-label" class="conn-label-btn" title="클릭하여 클라이언트 이름 변경">연결 중...</button>
         </div>
         <div class="sb-actions">
-          <button id="btn-observe" class="pill-btn" title="읽기 전용(관찰) 모드">관찰 OFF</button>
           <button id="btn-notify" class="pill-btn" title="브라우저 알림">알림 OFF</button>
         </div>
       </div>
@@ -45,6 +44,27 @@
       </main>
     </div>
   </div>
+
+  <dialog id="new-session-dialog">
+    <div class="dlg-head">
+      <h2>새 세션</h2>
+      <button type="button" id="btn-new-session-close" class="icon-btn">×</button>
+    </div>
+    <form id="new-session-form" class="dlg-form">
+      <label class="dlg-field">
+        <span>세션 이름</span>
+        <input id="new-session-label" type="text" placeholder="비우면 자동 생성" autocomplete="off">
+      </label>
+      <label class="dlg-field">
+        <span>시작 폴더</span>
+        <input id="new-session-cwd" type="text" placeholder="비우면 홈 디렉토리 (~)" autocomplete="off" spellcheck="false">
+      </label>
+      <div class="dlg-actions">
+        <button type="button" id="btn-new-session-cancel" class="btn-secondary">취소</button>
+        <button type="submit" class="btn-primary">만들기</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="help-dialog">
     <div class="dlg-head">

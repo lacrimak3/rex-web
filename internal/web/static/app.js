@@ -18,7 +18,6 @@
     clientId: null,
     label: '',
     connected: false,
-    observeOnly: false,
     notifyEnabled: false,
     rpcSeq: 0,
     pending: new Map(),
@@ -479,15 +478,26 @@
     }
   }
 
+  let draggingWindowId = null;
+
   function renderTabs() {
     const bar = $('tabs');
     bar.replaceChildren();
     const view = state.views.get(state.activeSessionId);
     if (!view) return;
 
-    for (const w of (view.windows || [])) {
+    const wins = view.windows || [];
+    const clearDragIndicators = () => {
+      for (const el of bar.querySelectorAll('.tab')) {
+        el.classList.remove('drag-over-before', 'drag-over-after');
+      }
+    };
+
+    wins.forEach((w, idx) => {
       const tab = document.createElement('div');
       tab.className = 'tab' + (w.window_id === state.activeWindowId ? ' active' : '');
+      tab.draggable = true;
+      tab.dataset.windowId = w.window_id;
 
       const st = aggregateStatus(windowBlocks(w).map(b => b.block_id));
       if (st && st.state !== 'idle') {
@@ -528,8 +538,62 @@
         }
       };
 
+      tab.ondragstart = e => {
+        draggingWindowId = w.window_id;
+        tab.classList.add('dragging');
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('text/plain', w.window_id);
+        }
+      };
+      tab.ondragover = e => {
+        if (!draggingWindowId || draggingWindowId === w.window_id) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+        const rect = tab.getBoundingClientRect();
+        const before = e.clientX < rect.left + rect.width / 2;
+        clearDragIndicators();
+        tab.classList.add(before ? 'drag-over-before' : 'drag-over-after');
+      };
+      tab.ondragleave = () => {
+        tab.classList.remove('drag-over-before', 'drag-over-after');
+      };
+      tab.ondrop = async e => {
+        e.preventDefault();
+        const srcId = draggingWindowId || (e.dataTransfer && e.dataTransfer.getData('text/plain'));
+        const rect = tab.getBoundingClientRect();
+        const before = e.clientX < rect.left + rect.width / 2;
+        clearDragIndicators();
+        draggingWindowId = null;
+        if (!srcId || srcId === w.window_id || !state.activeSessionId) return;
+
+        const srcIdx = wins.findIndex(x => x.window_id === srcId);
+        if (srcIdx < 0) return;
+
+        const beforeWinId = before
+          ? w.window_id
+          : (wins[idx + 1] ? wins[idx + 1].window_id : null);
+
+        if (beforeWinId === srcId) return;
+        if (beforeWinId === null && srcIdx === wins.length - 1) return;
+        if (beforeWinId !== null && wins[srcIdx + 1] && wins[srcIdx + 1].window_id === beforeWinId) return;
+
+        const payload = {
+          session_id: state.activeSessionId,
+          window_id: srcId,
+        };
+        if (beforeWinId) payload.before_window_id = beforeWinId;
+        await rpc('session.move_window', payload);
+        await refreshView(state.activeSessionId);
+      };
+      tab.ondragend = () => {
+        draggingWindowId = null;
+        tab.classList.remove('dragging');
+        clearDragIndicators();
+      };
+
       bar.appendChild(tab);
-    }
+    });
   }
 
   function renderPorts() {
@@ -705,7 +769,6 @@
     afterWrap.appendChild(buildLayoutEl(sessionId, sp.after, blockMap, visibleIds));
 
     divider.onpointerdown = e => {
-      if (state.observeOnly) return;
       e.preventDefault();
       divider.setPointerCapture(e.pointerId);
       const rect = box.getBoundingClientRect();
@@ -847,7 +910,7 @@
       cursorBlink: true,
       scrollbackLines: 10000,
       onData: d => {
-        if (rec.writing > 0 || state.observeOnly) return;
+        if (rec.writing > 0) return;
         sendWS({ t: 'write', session_id: rec.sessionId, block_id: blockId, data: d });
       },
       onBinary: () => {},
@@ -904,12 +967,10 @@
       rec.lastCols = cols;
       rec.lastRows = rows;
       try { rec.wt.resize(cols, rows); } catch {}
-      if (!state.observeOnly) {
-        blockMethod(rec.sessionId, blockId, 'resize', {
-          columns: cols,
-          rows: rows,
-        }).catch(() => {});
-      }
+      blockMethod(rec.sessionId, blockId, 'resize', {
+        columns: cols,
+        rows: rows,
+      }).catch(() => {});
     };
 
     rec.ro = new ResizeObserver(() => {
@@ -943,7 +1004,7 @@
       rec.el.classList.toggle('focused', id === blockId);
     }
     focusActiveTerminal();
-    if (!state.observeOnly && state.activeSessionId) {
+    if (state.activeSessionId) {
       rpc('session.focus_block', { session_id: state.activeSessionId, block_id: blockId }).catch(() => {});
       rpc('session.own_block', { session_id: state.activeSessionId, block_ids: [blockId] }).catch(() => {});
     }
@@ -956,10 +1017,47 @@
     }
   }
 
+  function makeShellBlock(cwd) {
+    const block = { flavor: 'com.superlogical.terminal.shell' };
+    const dir = (cwd || '').trim();
+    if (dir) block.options = { cwd: dir };
+    return block;
+  }
+
+  function parsePwdPath(raw) {
+    if (!raw || typeof raw !== 'string') return '';
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith('file://')) {
+      try {
+        return decodeURIComponent(new URL(trimmed).pathname);
+      } catch {
+        return '';
+      }
+    }
+    return trimmed;
+  }
+
+  async function resolveBlockCwd(sessionId, blockId) {
+    if (!sessionId || !blockId) return '';
+    try {
+      const res = await blockMethod(sessionId, blockId, 'process', {});
+      const cwd = (res && res.foreground && res.foreground.cwd) || (res && res.child && res.child.cwd);
+      if (typeof cwd === 'string' && cwd.trim()) return cwd.trim();
+    } catch {}
+    try {
+      const res = await blockMethod(sessionId, blockId, 'pwd', {});
+      const pwd = parsePwdPath(res && res.pwd);
+      if (pwd) return pwd;
+    } catch {}
+    return '';
+  }
+
   async function splitBlock(blockId, side) {
-    if (!state.activeSessionId || state.observeOnly) return;
+    if (!state.activeSessionId) return;
     const direction = (side === 'below' || side === 'above') ? 'vertical' : 'horizontal';
     const pos = (side === 'left' || side === 'above') ? 'before' : 'after';
+    const cwd = await resolveBlockCwd(state.activeSessionId, blockId);
     await rpc('session.new_split', {
       session_id: state.activeSessionId,
       anchor_id: blockId,
@@ -967,7 +1065,7 @@
       side: pos,
       ratio: 0.5,
       focus: true,
-      layout: { block: { flavor: 'com.superlogical.terminal.shell' } },
+      layout: { block: makeShellBlock(cwd) },
     });
     await refreshView(state.activeSessionId);
   }
@@ -975,31 +1073,44 @@
   async function toggleZoom(blockId) {
     if (!state.activeSessionId) return;
     state.zoomedBlockId = state.zoomedBlockId === blockId ? null : blockId;
-    if (!state.observeOnly) {
-      rpc('session.zoom_block', {
-        session_id: state.activeSessionId,
-        window_id: state.activeWindowId,
-        block_id: blockId,
-        zoom: state.zoomedBlockId !== null,
-      }).catch(() => {});
-    }
+    rpc('session.zoom_block', {
+      session_id: state.activeSessionId,
+      window_id: state.activeWindowId,
+      block_id: blockId,
+      zoom: state.zoomedBlockId !== null,
+    }).catch(() => {});
     renderWorkspace();
   }
 
   async function closeBlock(blockId) {
-    if (!state.activeSessionId || state.observeOnly) return;
+    if (!state.activeSessionId) return;
     await rpc('block.close', { session_id: state.activeSessionId, block_id: blockId });
     if (state.zoomedBlockId === blockId) state.zoomedBlockId = null;
     await refreshView(state.activeSessionId);
   }
 
-  $('btn-new-session').onclick = async () => {
-    const label = prompt('새 세션 이름 (비우면 자동):', '');
-    if (label === null) return;
+  function closeNewSessionDialog() {
+    const dlg = $('new-session-dialog');
+    if (dlg && dlg.open) dlg.close();
+  }
+
+  $('btn-new-session').onclick = () => {
+    $('new-session-label').value = '';
+    $('new-session-cwd').value = '';
+    $('new-session-dialog').showModal();
+    $('new-session-label').focus();
+  };
+  $('btn-new-session-close').onclick = closeNewSessionDialog;
+  $('btn-new-session-cancel').onclick = closeNewSessionDialog;
+  $('new-session-form').onsubmit = async e => {
+    e.preventDefault();
+    const label = $('new-session-label').value.trim();
+    const cwd = $('new-session-cwd').value.trim();
+    closeNewSessionDialog();
     const payload = {
-      initial_windows: [{ window_label: 'Terminal', layout: { block: { flavor: 'com.superlogical.terminal.shell' } } }],
+      initial_windows: [{ window_label: 'Terminal', layout: { block: makeShellBlock(cwd) } }],
     };
-    if (label.trim()) payload.label = label.trim();
+    if (label) payload.label = label;
     const res = await rpc('session.create', payload);
     await refreshSessions();
     if (res && res.session_id) await selectSession(res.session_id);
@@ -1007,10 +1118,11 @@
 
   $('btn-new-tab').onclick = async () => {
     if (!state.activeSessionId) return;
+    const cwd = await resolveBlockCwd(state.activeSessionId, state.focusedBlockId);
     const res = await rpc('session.new_window', {
       session_id: state.activeSessionId,
       focus: true,
-      layout: { block: { flavor: 'com.superlogical.terminal.shell' } },
+      layout: { block: makeShellBlock(cwd) },
     });
     if (res && res.window_id) state.activeWindowId = res.window_id;
     await refreshView(state.activeSessionId);
@@ -1018,19 +1130,44 @@
 
   $('btn-toggle-sb').onclick = () => $('sidebar').classList.toggle('collapsed');
 
-  $('btn-observe').onclick = () => {
-    state.observeOnly = !state.observeOnly;
-    $('btn-observe').classList.toggle('active', state.observeOnly);
-    $('btn-observe').textContent = state.observeOnly ? '관찰 ON' : '관찰 OFF';
-  };
-
-  $('btn-notify').onclick = async () => {
-    if (!state.notifyEnabled && 'Notification' in window && Notification.permission === 'default') {
-      await Notification.requestPermission();
-    }
-    state.notifyEnabled = !state.notifyEnabled;
+  function syncNotifyUI() {
     $('btn-notify').classList.toggle('active', state.notifyEnabled);
     $('btn-notify').textContent = state.notifyEnabled ? '알림 ON' : '알림 OFF';
+  }
+
+  if (localStorage.getItem('rexweb.notifyEnabled') === '1') {
+    if ('Notification' in window && Notification.permission === 'granted') {
+      state.notifyEnabled = true;
+    } else {
+      localStorage.setItem('rexweb.notifyEnabled', '0');
+    }
+  }
+  syncNotifyUI();
+
+  $('btn-notify').onclick = async () => {
+    if (state.notifyEnabled) {
+      state.notifyEnabled = false;
+      localStorage.setItem('rexweb.notifyEnabled', '0');
+      syncNotifyUI();
+      return;
+    }
+    if (!('Notification' in window)) {
+      alert('이 브라우저 환경에서는 데스크톱 알림을 사용할 수 없습니다.');
+      return;
+    }
+    if (Notification.permission === 'default') {
+      await Notification.requestPermission();
+    }
+    if (Notification.permission !== 'granted') {
+      alert('브라우저 알림 권한이 허용되지 않았습니다. 사이트 설정에서 알림을 허용해 주세요.');
+      state.notifyEnabled = false;
+      localStorage.setItem('rexweb.notifyEnabled', '0');
+      syncNotifyUI();
+      return;
+    }
+    state.notifyEnabled = true;
+    localStorage.setItem('rexweb.notifyEnabled', '1');
+    syncNotifyUI();
   };
 
   $('btn-help').onclick = () => $('help-dialog').showModal();
@@ -1053,6 +1190,7 @@
   };
 
   window.addEventListener('keydown', e => {
+    if ($('new-session-dialog').open || $('help-dialog').open) return;
     if (!e.altKey || e.ctrlKey || e.metaKey) return;
     if (e.key >= '1' && e.key <= '9') {
       const view = state.views.get(state.activeSessionId);

@@ -47,6 +47,9 @@ func TestBasePathRoutingAndAuth(t *testing.T) {
 			if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `action="`+tc.wantBase+`/login"`) {
 				t.Fatalf("login page status=%d", rec.Code)
 			}
+			if got := rec.Header().Get("Referrer-Policy"); got != "same-origin" {
+				t.Fatalf("login Referrer-Policy=%q, want same-origin", got)
+			}
 
 			form := url.Values{"token": {"secret-token"}}
 			req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7696"+tc.wantBase+"/login", strings.NewReader(form.Encode()))

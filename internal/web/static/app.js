@@ -1526,6 +1526,10 @@
     if (res && res.session_id) await selectSession(res.session_id);
   };
 
+  $('tabs').addEventListener('mousedown', e => {
+    if (e.button === 1) e.preventDefault();
+  });
+
   $('btn-new-tab').onclick = async () => {
     if (!state.activeSessionId) return;
     const cwd = await resolveBlockCwd(state.activeSessionId, state.focusedBlockId);

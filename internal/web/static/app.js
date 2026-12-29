@@ -191,7 +191,10 @@
 
   function setConnUI(online, text) {
     $('conn-dot').className = 'dot ' + (online ? 'online' : 'offline');
-    $('conn-label').textContent = text;
+    const txtEl = $('conn-label-text');
+    if (txtEl) txtEl.textContent = text;
+    const btn = $('conn-label');
+    if (btn) btn.title = `${text} (클릭하여 클라이언트 이름 변경)`;
   }
 
   function connectWS() {
@@ -934,12 +937,20 @@
   window.addEventListener('blur', hideContextMenu);
   window.addEventListener('resize', hideContextMenu);
 
+  function sessionShortLabel(name, idx) {
+    const trimmed = (name || '').trim();
+    if (!trimmed) return String(idx + 1);
+    return Array.from(trimmed).slice(0, 2).join('').toUpperCase();
+  }
+
   function renderSidebar() {
     const list = $('session-list');
     list.replaceChildren();
-    for (const s of state.sessions) {
+    state.sessions.forEach((s, idx) => {
       const item = document.createElement('div');
       item.className = 'session-item' + (s.session_id === state.activeSessionId ? ' active' : '');
+      const displayName = s.label || s.session_id.slice(0, 14);
+      item.title = displayName;
 
       const view = state.views.get(s.session_id);
       const bids = view ? (view.windows || []).flatMap(windowBlocks).map(b => b.block_id) : [];
@@ -949,9 +960,14 @@
       dot.className = 'dot ' + (st ? st.state : 'idle');
       item.appendChild(dot);
 
+      const shortEl = document.createElement('span');
+      shortEl.className = 'session-short';
+      shortEl.textContent = sessionShortLabel(displayName, idx);
+      item.appendChild(shortEl);
+
       const name = document.createElement('span');
       name.className = 'session-name';
-      name.textContent = s.label || s.session_id.slice(0, 14);
+      name.textContent = displayName;
       item.appendChild(name);
 
       const acts = document.createElement('div');
@@ -1010,7 +1026,7 @@
       });
 
       list.appendChild(item);
-    }
+    });
   }
 
   let draggingWindowId = null;
@@ -2713,6 +2729,8 @@
   const SIDEBAR_DEFAULT_W = 232;
   const SIDEBAR_MIN_W = 150;
   const SIDEBAR_MAX_W = 480;
+  const SIDEBAR_MINI_SNAP_W = 105;
+  const SIDEBAR_HIDE_SNAP_W = 28;
 
   function clampSidebarWidth(w) {
     const maxW = Math.min(SIDEBAR_MAX_W, Math.max(SIDEBAR_MIN_W, window.innerWidth - 220));
@@ -2723,17 +2741,51 @@
     $('sidebar').style.width = `${clampSidebarWidth(w)}px`;
   }
 
-  if (localStorage.getItem('rexweb.sidebarCollapsed') === '1') {
-    $('sidebar').classList.add('collapsed');
-  }
-  const savedSbW = Number(localStorage.getItem('rexweb.sidebarWidth'));
-  if (Number.isFinite(savedSbW) && savedSbW >= SIDEBAR_MIN_W) {
-    applySidebarWidth(savedSbW);
+  let sidebarMode = localStorage.getItem('rexweb.sidebarMode');
+  if (sidebarMode !== 'expanded' && sidebarMode !== 'mini' && sidebarMode !== 'collapsed') {
+    sidebarMode = localStorage.getItem('rexweb.sidebarCollapsed') === '1' ? 'collapsed' : 'expanded';
   }
 
+  function syncNotifyUI() {
+    const btn = $('btn-notify');
+    btn.classList.toggle('active', state.notifyEnabled);
+    if (sidebarMode === 'mini') {
+      btn.textContent = state.notifyEnabled ? '🔔' : '🔕';
+      btn.title = state.notifyEnabled ? '브라우저 알림 ON (클릭하여 끄기)' : '브라우저 알림 OFF (클릭하여 켜기)';
+    } else {
+      btn.textContent = state.notifyEnabled ? '알림 ON' : '알림 OFF';
+      btn.title = '브라우저 알림';
+    }
+  }
+
+  function setSidebarMode(mode) {
+    sidebarMode = mode;
+    const sb = $('sidebar');
+    sb.classList.remove('collapsed', 'mini', 'snap-collapse');
+    if (mode === 'collapsed') {
+      sb.classList.add('collapsed');
+    } else if (mode === 'mini') {
+      sb.classList.add('mini');
+    } else {
+      const savedSbW = Number(localStorage.getItem('rexweb.sidebarWidth'));
+      if (Number.isFinite(savedSbW) && savedSbW >= SIDEBAR_MIN_W) {
+        applySidebarWidth(savedSbW);
+      } else {
+        sb.style.width = `${SIDEBAR_DEFAULT_W}px`;
+      }
+    }
+    localStorage.setItem('rexweb.sidebarMode', mode);
+    localStorage.setItem('rexweb.sidebarCollapsed', mode === 'collapsed' ? '1' : '0');
+    syncNotifyUI();
+  }
+
+  setSidebarMode(sidebarMode);
+
   $('btn-toggle-sb').onclick = () => {
-    const collapsed = $('sidebar').classList.toggle('collapsed');
-    localStorage.setItem('rexweb.sidebarCollapsed', collapsed ? '1' : '0');
+    const next = sidebarMode === 'expanded'
+      ? 'mini'
+      : (sidebarMode === 'mini' ? 'collapsed' : 'expanded');
+    setSidebarMode(next);
   };
 
   const sbResizer = $('sidebar-resizer');
@@ -2743,31 +2795,43 @@
       e.preventDefault();
       sbResizer.setPointerCapture(e.pointerId);
       sbResizer.classList.add('dragging');
-      let curW = $('sidebar').getBoundingClientRect().width;
+      const sb = $('sidebar');
+      let curW = sb.getBoundingClientRect().width;
+      let pendingMode = sidebarMode;
       const onMove = mv => {
-        curW = clampSidebarWidth(mv.clientX);
-        $('sidebar').style.width = `${curW}px`;
+        const x = mv.clientX;
+        if (x < SIDEBAR_HIDE_SNAP_W) {
+          pendingMode = 'collapsed';
+          sb.classList.add('mini', 'snap-collapse');
+        } else if (x < SIDEBAR_MINI_SNAP_W) {
+          pendingMode = 'mini';
+          sb.classList.add('mini');
+          sb.classList.remove('snap-collapse');
+        } else {
+          pendingMode = 'expanded';
+          sb.classList.remove('mini', 'snap-collapse');
+          curW = clampSidebarWidth(x);
+          sb.style.width = `${curW}px`;
+        }
       };
       const finish = () => {
         sbResizer.classList.remove('dragging');
         sbResizer.removeEventListener('pointermove', onMove);
         sbResizer.removeEventListener('pointerup', finish);
         sbResizer.removeEventListener('pointercancel', finish);
-        localStorage.setItem('rexweb.sidebarWidth', String(Math.round(curW)));
+        if (pendingMode === 'expanded') {
+          localStorage.setItem('rexweb.sidebarWidth', String(Math.round(curW)));
+        }
+        setSidebarMode(pendingMode);
       };
       sbResizer.addEventListener('pointermove', onMove);
       sbResizer.addEventListener('pointerup', finish);
       sbResizer.addEventListener('pointercancel', finish);
     };
     sbResizer.ondblclick = () => {
-      $('sidebar').style.width = `${SIDEBAR_DEFAULT_W}px`;
       localStorage.removeItem('rexweb.sidebarWidth');
+      setSidebarMode('expanded');
     };
-  }
-
-  function syncNotifyUI() {
-    $('btn-notify').classList.toggle('active', state.notifyEnabled);
-    $('btn-notify').textContent = state.notifyEnabled ? '알림 ON' : '알림 OFF';
   }
 
   if (localStorage.getItem('rexweb.notifyEnabled') === '1') {

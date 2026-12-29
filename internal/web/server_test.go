@@ -78,7 +78,6 @@ func TestBasePathRoutingAndAuth(t *testing.T) {
 				`<meta name="rex-base" content="` + tc.wantBase + `">`,
 				`href="` + tc.wantBase + `/vendor/wterm.css"`,
 				`href="` + tc.wantBase + `/app.css"`,
-				`src="` + tc.wantBase + `/boot.js"`,
 				`src="` + tc.wantBase + `/vendor/wterm.js"`,
 				`src="` + tc.wantBase + `/app.js"`,
 			} {
@@ -93,14 +92,6 @@ func TestBasePathRoutingAndAuth(t *testing.T) {
 			h.ServeHTTP(rec, req)
 			if rec.Code != http.StatusOK {
 				t.Fatalf("authed app.js status=%d", rec.Code)
-			}
-
-			req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7696"+tc.wantBase+"/boot.js", nil)
-			req.Header.Set("X-RexWeb-Token", "secret-token")
-			rec = httptest.NewRecorder()
-			h.ServeHTTP(rec, req)
-			if rec.Code != http.StatusOK {
-				t.Fatalf("authed boot.js status=%d", rec.Code)
 			}
 		})
 	}

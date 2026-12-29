@@ -986,12 +986,73 @@
       acts.append(btnRen, btnDel);
       item.appendChild(acts);
       item.onclick = () => selectSession(s.session_id);
+
+      item.addEventListener('dragover', e => {
+        if (!draggingWindowId || s.session_id === state.activeSessionId) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+        item.classList.add('drag-over');
+      });
+      item.addEventListener('dragleave', e => {
+        if (e.relatedTarget && item.contains(e.relatedTarget)) return;
+        item.classList.remove('drag-over');
+      });
+      item.addEventListener('drop', async e => {
+        if (!draggingWindowId) return;
+        e.preventDefault();
+        item.classList.remove('drag-over');
+        const srcWinId = draggingWindowId;
+        const fromSid = state.activeSessionId;
+        const toSid = s.session_id;
+        draggingWindowId = null;
+        if (!fromSid || !toSid || fromSid === toSid) return;
+        await transferWindowToSession(fromSid, srcWinId, toSid);
+      });
+
       list.appendChild(item);
     }
   }
 
   let draggingWindowId = null;
   let draggingBlockId = null;
+
+  async function transferWindowToSession(fromSid, windowId, toSid) {
+    try {
+      const fromView = state.views.get(fromSid);
+      const win = fromView && (fromView.windows || []).find(w => w.window_id === windowId);
+      const movedBlockIds = win ? windowBlocks(win).map(b => b.block_id) : [];
+
+      await rpc('session.transfer_window', {
+        session_id: fromSid,
+        window_id: windowId,
+        to_session_id: toSid,
+        focus: true,
+      });
+
+      // Close streams opened under the old session so they reopen cleanly under toSid.
+      for (const bid of movedBlockIds) {
+        const rec = state.panes.get(bid);
+        if (rec) {
+          sendWS({ t: 'close_stream', block_id: bid });
+          if (rec.ro) rec.ro.disconnect();
+          if (rec.wt && rec.wt.destroy) {
+            try { rec.wt.destroy(); } catch {}
+          }
+          if (rec.core && rec.core.dispose) {
+            try { rec.core.dispose(); } catch {}
+          }
+          state.panes.delete(bid);
+        }
+      }
+      state.lastLayoutKey = null;
+      state.activeWindowId = windowId;
+      await selectSession(toSid);
+      const dest = state.sessions.find(x => x.session_id === toSid);
+      showToast(`탭을 "${(dest && dest.label) || toSid.slice(0, 10)}" 세션으로 이동했습니다`, { durationMs: 2200 });
+    } catch (err) {
+      showToast(`탭 이동 실패: ${err.message || err}`, { durationMs: 3500 });
+    }
+  }
 
   const DROP_ZONE_LABELS = {
     left: '왼쪽에 붙이기',

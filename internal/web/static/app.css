@@ -129,9 +129,15 @@ html, body {
   cursor: pointer;
   color: var(--muted);
   user-select: none;
+  border: 1px solid transparent;
 }
 .session-item:hover { background: var(--surface2); color: var(--text); }
 .session-item.active { background: var(--surface2); color: var(--text); font-weight: 600; }
+.session-item.drag-over {
+  background: rgba(138, 180, 248, 0.16);
+  border-color: var(--accent);
+  color: var(--text);
+}
 .session-name {
   flex: 1;
   overflow: hidden;

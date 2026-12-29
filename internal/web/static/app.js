@@ -991,6 +991,76 @@
   }
 
   let draggingWindowId = null;
+  let draggingBlockId = null;
+
+  const DROP_ZONE_LABELS = {
+    left: '왼쪽에 붙이기',
+    right: '오른쪽에 붙이기',
+    top: '위쪽에 붙이기',
+    bottom: '아래쪽에 붙이기',
+    swap: '위치 바꾸기',
+  };
+
+  function clearPaneDropIndicators() {
+    for (const el of document.querySelectorAll('.pane-drop-indicator')) {
+      el.remove();
+    }
+  }
+
+  function computePaneDropZone(rect, clientX, clientY) {
+    const rx = (clientX - rect.left) / Math.max(1, rect.width);
+    const ry = (clientY - rect.top) / Math.max(1, rect.height);
+    if (rx >= 0.25 && rx <= 0.75 && ry >= 0.25 && ry <= 0.75) return 'swap';
+    const dLeft = rx;
+    const dRight = 1 - rx;
+    const dTop = ry;
+    const dBottom = 1 - ry;
+    const m = Math.min(dLeft, dRight, dTop, dBottom);
+    if (m === dLeft) return 'left';
+    if (m === dRight) return 'right';
+    if (m === dTop) return 'top';
+    return 'bottom';
+  }
+
+  function showPaneDropIndicator(paneEl, zone) {
+    let ind = paneEl.querySelector('.pane-drop-indicator');
+    if (!ind) {
+      ind = document.createElement('div');
+      ind.className = 'pane-drop-indicator';
+      paneEl.appendChild(ind);
+    }
+    if (ind.dataset.zone !== zone) {
+      ind.dataset.zone = zone;
+      ind.textContent = DROP_ZONE_LABELS[zone] || '';
+    }
+  }
+
+  async function moveOrSwapBlock(srcBlockId, targetBlockId, zone) {
+    if (!state.activeSessionId || !srcBlockId || !targetBlockId || srcBlockId === targetBlockId) return;
+    try {
+      if (zone === 'swap') {
+        await rpc('session.swap_blocks', {
+          session_id: state.activeSessionId,
+          block_id: srcBlockId,
+          other_block_id: targetBlockId,
+        });
+      } else {
+        const direction = (zone === 'top' || zone === 'bottom') ? 'vertical' : 'horizontal';
+        const side = (zone === 'left' || zone === 'top') ? 'before' : 'after';
+        await rpc('session.move_block', {
+          session_id: state.activeSessionId,
+          block_id: srcBlockId,
+          anchor_block_id: targetBlockId,
+          direction,
+          side,
+          ratio: 0.5,
+        });
+      }
+      await refreshView(state.activeSessionId);
+    } catch (err) {
+      showToast(`패인 이동 실패: ${err.message || err}`, { durationMs: 3000 });
+    }
+  }
 
   function renderTabs() {
     const bar = $('tabs');
@@ -1334,6 +1404,8 @@
 
       const head = document.createElement('div');
       head.className = 'pane-head';
+      head.draggable = true;
+      head.title = '드래그하여 패인 이동 / 붙이기 / 위치 바꾸기';
 
       const dot = document.createElement('span');
       dot.className = 'dot idle';
@@ -1409,10 +1481,53 @@
 
       let dragDepth = 0;
       const isFileDrag = e => {
-        if (draggingWindowId) return false;
+        if (draggingWindowId || draggingBlockId) return false;
         const dt = e.dataTransfer;
         return Boolean(dt && dt.types && Array.from(dt.types).includes('Files'));
       };
+
+      head.addEventListener('dragstart', e => {
+        if (e.target && e.target.closest && e.target.closest('button')) {
+          e.preventDefault();
+          return;
+        }
+        draggingBlockId = bid;
+        el.classList.add('dragging');
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('application/x-rex-block', bid);
+        }
+      });
+      head.addEventListener('dragend', () => {
+        draggingBlockId = null;
+        el.classList.remove('dragging');
+        clearPaneDropIndicators();
+      });
+      el.addEventListener('dragover', e => {
+        if (!draggingBlockId || draggingBlockId === bid) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+        const zone = computePaneDropZone(el.getBoundingClientRect(), e.clientX, e.clientY);
+        clearPaneDropIndicators();
+        showPaneDropIndicator(el, zone);
+      });
+      el.addEventListener('dragleave', e => {
+        if (!draggingBlockId || draggingBlockId === bid) return;
+        if (e.relatedTarget && el.contains(e.relatedTarget)) return;
+        const ind = el.querySelector('.pane-drop-indicator');
+        if (ind) ind.remove();
+      });
+      el.addEventListener('drop', e => {
+        if (!draggingBlockId || draggingBlockId === bid) return;
+        e.preventDefault();
+        const srcId = draggingBlockId;
+        const zone = computePaneDropZone(el.getBoundingClientRect(), e.clientX, e.clientY);
+        draggingBlockId = null;
+        const srcPane = state.panes.get(srcId);
+        if (srcPane && srcPane.el) srcPane.el.classList.remove('dragging');
+        clearPaneDropIndicators();
+        moveOrSwapBlock(srcId, bid, zone);
+      });
       body.addEventListener('dragenter', e => {
         if (!isFileDrag(e)) return;
         e.preventDefault();

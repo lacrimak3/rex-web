@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark;
   --bg: #131314;
   --surface: #1e1f20;
   --surface2: #282a2c;
@@ -12,7 +13,32 @@
   --mono: ui-monospace, "Cascadia Code", "JetBrains Mono", Menlo, Consolas, monospace;
 }
 
-* { box-sizing: border-box; }
+* {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(154, 160, 166, 0.32) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+*::-webkit-scrollbar-thumb {
+  background: rgba(154, 160, 166, 0.28);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(154, 160, 166, 0.5);
+  background-clip: padding-box;
+}
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
 html, body {
   margin: 0;
   padding: 0;
@@ -391,7 +417,29 @@ html, body {
   border: none;
   border-radius: 0;
   overflow: hidden;
+  position: relative;
 }
+.pane.dragging {
+  opacity: 0.45;
+}
+.pane-drop-indicator {
+  position: absolute;
+  z-index: 30;
+  pointer-events: none;
+  background: rgba(138, 180, 248, 0.16);
+  border: 2px solid var(--accent);
+  border-radius: 6px;
+  display: grid;
+  place-items: center;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+.pane-drop-indicator[data-zone="left"]   { top: 4px; bottom: 4px; left: 4px; width: calc(50% - 6px); }
+.pane-drop-indicator[data-zone="right"]  { top: 4px; bottom: 4px; right: 4px; width: calc(50% - 6px); }
+.pane-drop-indicator[data-zone="top"]    { left: 4px; right: 4px; top: 4px; height: calc(50% - 6px); }
+.pane-drop-indicator[data-zone="bottom"] { left: 4px; right: 4px; bottom: 4px; height: calc(50% - 6px); }
+.pane-drop-indicator[data-zone="swap"]   { inset: 12%; }
 .split-box .pane {
   border: 1px solid var(--border);
 }
@@ -414,7 +462,10 @@ html, body {
   flex-shrink: 0;
   font-size: 12px;
   user-select: none;
+  cursor: grab;
 }
+.pane-head:active { cursor: grabbing; }
+.pane-head .mini-btn { cursor: pointer; }
 .pane-label {
   flex-shrink: 0;
   max-width: 40%;

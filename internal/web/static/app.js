@@ -2745,6 +2745,10 @@
   if (sidebarMode !== 'expanded' && sidebarMode !== 'mini' && sidebarMode !== 'collapsed') {
     sidebarMode = localStorage.getItem('rexweb.sidebarCollapsed') === '1' ? 'collapsed' : 'expanded';
   }
+  let lastOpenSidebarMode = localStorage.getItem('rexweb.sidebarOpenMode');
+  if (lastOpenSidebarMode !== 'expanded' && lastOpenSidebarMode !== 'mini') {
+    lastOpenSidebarMode = sidebarMode === 'mini' ? 'mini' : 'expanded';
+  }
 
   function syncNotifyUI() {
     const btn = $('btn-notify');
@@ -2760,6 +2764,10 @@
 
   function setSidebarMode(mode) {
     sidebarMode = mode;
+    if (mode === 'expanded' || mode === 'mini') {
+      lastOpenSidebarMode = mode;
+      localStorage.setItem('rexweb.sidebarOpenMode', mode);
+    }
     const sb = $('sidebar');
     sb.classList.remove('collapsed', 'mini', 'snap-collapse');
     if (mode === 'collapsed') {
@@ -2782,10 +2790,11 @@
   setSidebarMode(sidebarMode);
 
   $('btn-toggle-sb').onclick = () => {
-    const next = sidebarMode === 'expanded'
-      ? 'mini'
-      : (sidebarMode === 'mini' ? 'collapsed' : 'expanded');
-    setSidebarMode(next);
+    if (sidebarMode === 'collapsed') {
+      setSidebarMode(lastOpenSidebarMode);
+    } else {
+      setSidebarMode('collapsed');
+    }
   };
 
   const sbResizer = $('sidebar-resizer');

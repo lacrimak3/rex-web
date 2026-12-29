@@ -694,7 +694,12 @@
       return;
     }
 
-    if (topType === 'session_created' || topType === 'session_destroyed' || topType === 'session_label_changed') {
+    if (
+      topType === 'session_created' ||
+      topType === 'session_destroyed' ||
+      topType === 'session_label_changed' ||
+      topType === 'session_moved'
+    ) {
       scheduleRefresh(sid === state.activeSessionId ? sid : null, true);
       return;
     }
@@ -943,12 +948,21 @@
     return Array.from(trimmed).slice(0, 2).join('').toUpperCase();
   }
 
+  let draggingSessionId = null;
+
   function renderSidebar() {
     const list = $('session-list');
     list.replaceChildren();
+    const clearSessionDragIndicators = () => {
+      for (const el of list.querySelectorAll('.session-item')) {
+        el.classList.remove('drag-over', 'drag-over-before', 'drag-over-after');
+      }
+    };
     state.sessions.forEach((s, idx) => {
       const item = document.createElement('div');
       item.className = 'session-item' + (s.session_id === state.activeSessionId ? ' active' : '');
+      item.draggable = true;
+      item.dataset.sessionId = s.session_id;
       const displayName = s.label || s.session_id.slice(0, 14);
       item.title = displayName;
 
@@ -1003,26 +1017,84 @@
       item.appendChild(acts);
       item.onclick = () => selectSession(s.session_id);
 
+      item.addEventListener('dragstart', e => {
+        if (e.target && e.target.closest && e.target.closest('button')) {
+          e.preventDefault();
+          return;
+        }
+        draggingSessionId = s.session_id;
+        item.classList.add('dragging');
+        if (e.dataTransfer) {
+          e.dataTransfer.effectAllowed = 'move';
+          e.dataTransfer.setData('application/x-rex-session', s.session_id);
+        }
+      });
+      item.addEventListener('dragend', () => {
+        draggingSessionId = null;
+        item.classList.remove('dragging');
+        clearSessionDragIndicators();
+      });
       item.addEventListener('dragover', e => {
-        if (!draggingWindowId || s.session_id === state.activeSessionId) return;
-        e.preventDefault();
-        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-        item.classList.add('drag-over');
+        if (draggingSessionId) {
+          if (draggingSessionId === s.session_id) return;
+          e.preventDefault();
+          if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+          const rect = item.getBoundingClientRect();
+          const before = e.clientY < rect.top + rect.height / 2;
+          clearSessionDragIndicators();
+          item.classList.add(before ? 'drag-over-before' : 'drag-over-after');
+          return;
+        }
+        if (draggingWindowId && s.session_id !== state.activeSessionId) {
+          e.preventDefault();
+          if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+          item.classList.add('drag-over');
+        }
       });
       item.addEventListener('dragleave', e => {
         if (e.relatedTarget && item.contains(e.relatedTarget)) return;
-        item.classList.remove('drag-over');
+        item.classList.remove('drag-over', 'drag-over-before', 'drag-over-after');
       });
       item.addEventListener('drop', async e => {
-        if (!draggingWindowId) return;
-        e.preventDefault();
-        item.classList.remove('drag-over');
-        const srcWinId = draggingWindowId;
-        const fromSid = state.activeSessionId;
-        const toSid = s.session_id;
-        draggingWindowId = null;
-        if (!fromSid || !toSid || fromSid === toSid) return;
-        await transferWindowToSession(fromSid, srcWinId, toSid);
+        if (draggingSessionId) {
+          e.preventDefault();
+          const srcSid = draggingSessionId;
+          const rect = item.getBoundingClientRect();
+          const before = e.clientY < rect.top + rect.height / 2;
+          clearSessionDragIndicators();
+          draggingSessionId = null;
+          if (!srcSid || srcSid === s.session_id) return;
+
+          const srcIdx = state.sessions.findIndex(x => x.session_id === srcSid);
+          if (srcIdx < 0) return;
+          const beforeSid = before
+            ? s.session_id
+            : (state.sessions[idx + 1] ? state.sessions[idx + 1].session_id : null);
+
+          if (beforeSid === srcSid) return;
+          if (beforeSid === null && srcIdx === state.sessions.length - 1) return;
+          if (beforeSid !== null && state.sessions[srcIdx + 1] && state.sessions[srcIdx + 1].session_id === beforeSid) return;
+
+          const payload = { session_id: srcSid };
+          if (beforeSid) payload.before_session_id = beforeSid;
+          try {
+            await rpc('session.move', payload);
+            await refreshSessions();
+          } catch (err) {
+            showToast(`세션 순서 변경 실패: ${err.message || err}`, { durationMs: 3000 });
+          }
+          return;
+        }
+        if (draggingWindowId) {
+          e.preventDefault();
+          clearSessionDragIndicators();
+          const srcWinId = draggingWindowId;
+          const fromSid = state.activeSessionId;
+          const toSid = s.session_id;
+          draggingWindowId = null;
+          if (!fromSid || !toSid || fromSid === toSid) return;
+          await transferWindowToSession(fromSid, srcWinId, toSid);
+        }
       });
 
       list.appendChild(item);
@@ -1558,7 +1630,7 @@
 
       let dragDepth = 0;
       const isFileDrag = e => {
-        if (draggingWindowId || draggingBlockId) return false;
+        if (draggingWindowId || draggingBlockId || draggingSessionId) return false;
         const dt = e.dataTransfer;
         return Boolean(dt && dt.types && Array.from(dt.types).includes('Files'));
       };

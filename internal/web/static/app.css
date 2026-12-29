@@ -220,14 +220,31 @@ html, body {
   color: var(--muted);
   user-select: none;
   border: 1px solid transparent;
+  position: relative;
 }
 .session-item:hover { background: var(--surface2); color: var(--text); }
 .session-item.active { background: var(--surface2); color: var(--text); font-weight: 600; }
+.session-item.dragging {
+  opacity: 0.45;
+}
 .session-item.drag-over {
   background: rgba(138, 180, 248, 0.16);
   border-color: var(--accent);
   color: var(--text);
 }
+.session-item.drag-over-before::before,
+.session-item.drag-over-after::after {
+  content: "";
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+.session-item.drag-over-before::before { top: -3px; }
+.session-item.drag-over-after::after { bottom: -3px; }
 .session-name {
   flex: 1;
   overflow: hidden;

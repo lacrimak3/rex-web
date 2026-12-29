@@ -2750,11 +2750,38 @@
     lastOpenSidebarMode = sidebarMode === 'mini' ? 'mini' : 'expanded';
   }
 
-  function syncNotifyUI() {
+  function makeBellIcon(enabled) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.8');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('class', 'notify-icon');
+    const p1 = document.createElementNS(ns, 'path');
+    p1.setAttribute('d', 'M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9');
+    const p2 = document.createElementNS(ns, 'path');
+    p2.setAttribute('d', 'M13.73 21a2 2 0 0 1-3.46 0');
+    svg.append(p1, p2);
+    if (!enabled) {
+      const slash = document.createElementNS(ns, 'line');
+      slash.setAttribute('x1', '3');
+      slash.setAttribute('y1', '3');
+      slash.setAttribute('x2', '21');
+      slash.setAttribute('y2', '21');
+      svg.appendChild(slash);
+    }
+    return svg;
+  }
+
+  function syncNotifyUI(modeOverride) {
     const btn = $('btn-notify');
+    const mode = modeOverride || sidebarMode;
     btn.classList.toggle('active', state.notifyEnabled);
-    if (sidebarMode === 'mini') {
-      btn.textContent = state.notifyEnabled ? '🔔' : '🔕';
+    if (mode === 'mini') {
+      btn.replaceChildren(makeBellIcon(state.notifyEnabled));
       btn.title = state.notifyEnabled ? '브라우저 알림 ON (클릭하여 끄기)' : '브라우저 알림 OFF (클릭하여 켜기)';
     } else {
       btn.textContent = state.notifyEnabled ? '알림 ON' : '알림 OFF';
@@ -2805,10 +2832,12 @@
       sbResizer.setPointerCapture(e.pointerId);
       sbResizer.classList.add('dragging');
       const sb = $('sidebar');
+      sb.classList.add('resizing');
       let curW = sb.getBoundingClientRect().width;
       let pendingMode = sidebarMode;
       const onMove = mv => {
         const x = mv.clientX;
+        const prevPending = pendingMode;
         if (x < SIDEBAR_HIDE_SNAP_W) {
           pendingMode = 'collapsed';
           sb.classList.add('mini', 'snap-collapse');
@@ -2822,9 +2851,13 @@
           curW = clampSidebarWidth(x);
           sb.style.width = `${curW}px`;
         }
+        if (pendingMode !== prevPending) {
+          syncNotifyUI(pendingMode === 'collapsed' ? 'mini' : pendingMode);
+        }
       };
       const finish = () => {
         sbResizer.classList.remove('dragging');
+        sb.classList.remove('resizing');
         sbResizer.removeEventListener('pointermove', onMove);
         sbResizer.removeEventListener('pointerup', finish);
         sbResizer.removeEventListener('pointercancel', finish);

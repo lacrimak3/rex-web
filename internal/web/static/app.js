@@ -1859,13 +1859,22 @@
       } catch {}
       const cols = Math.max(20, Math.floor((rect.width - 8) / cw));
       const rows = Math.max(5, Math.floor((rect.height - 8) / ch));
-      if (cols === rec.lastCols && rows === rec.lastRows) return;
+      const cellW = Math.max(1, Math.round(cw));
+      const cellH = Math.max(1, Math.round(ch));
+      if (cols === rec.lastCols && rows === rec.lastRows && cellW === rec.lastCellW && cellH === rec.lastCellH) return;
+      const sizeChanged = cols !== rec.lastCols || rows !== rec.lastRows;
       rec.lastCols = cols;
       rec.lastRows = rows;
-      try { rec.wt.resize(cols, rows); } catch {}
+      rec.lastCellW = cellW;
+      rec.lastCellH = cellH;
+      if (sizeChanged) {
+        try { rec.wt.resize(cols, rows); } catch {}
+      }
       blockMethod(rec.sessionId, blockId, 'resize', {
         columns: cols,
         rows: rows,
+        cell_width_px: cellW,
+        cell_height_px: cellH,
       }).catch(() => {});
     };
 

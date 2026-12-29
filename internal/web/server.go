@@ -75,6 +75,7 @@ func renderIndexHTML(raw []byte, base string) []byte {
 	replacements := [][2]string{
 		{`href="vendor/wterm.css"`, `href="` + escaped + `/vendor/wterm.css"`},
 		{`href="app.css"`, `href="` + escaped + `/app.css"`},
+		{`src="boot.js"`, `src="` + escaped + `/boot.js"`},
 		{`src="vendor/wterm.js"`, `src="` + escaped + `/vendor/wterm.js"`},
 		{`src="app.js"`, `src="` + escaped + `/app.js"`},
 	}

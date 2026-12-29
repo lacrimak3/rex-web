@@ -2801,7 +2801,9 @@
   }
 
   function applySidebarWidth(w) {
-    $('sidebar').style.width = `${clampSidebarWidth(w)}px`;
+    const cw = clampSidebarWidth(w);
+    $('sidebar').style.width = `${cw}px`;
+    document.documentElement.style.setProperty('--sb-w', `${cw}px`);
   }
 
   let sidebarMode = localStorage.getItem('rexweb.sidebarMode');
@@ -2854,6 +2856,7 @@
 
   function setSidebarMode(mode) {
     sidebarMode = mode;
+    document.documentElement.dataset.sbMode = mode;
     if (mode === 'expanded' || mode === 'mini') {
       lastOpenSidebarMode = mode;
       localStorage.setItem('rexweb.sidebarOpenMode', mode);
@@ -2870,6 +2873,7 @@
         applySidebarWidth(savedSbW);
       } else {
         sb.style.width = `${SIDEBAR_DEFAULT_W}px`;
+        document.documentElement.style.setProperty('--sb-w', `${SIDEBAR_DEFAULT_W}px`);
       }
     }
     localStorage.setItem('rexweb.sidebarMode', mode);
@@ -2878,6 +2882,7 @@
   }
 
   setSidebarMode(sidebarMode);
+  requestAnimationFrame(() => document.documentElement.classList.add('sb-ready'));
 
   $('btn-toggle-sb').onclick = () => {
     if (sidebarMode === 'collapsed') {

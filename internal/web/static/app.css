@@ -58,7 +58,7 @@ html, body {
 }
 
 #sidebar {
-  width: 232px;
+  width: var(--sb-w, 232px);
   min-width: 150px;
   max-width: 480px;
   background: var(--surface);
@@ -66,14 +66,19 @@ html, body {
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
+}
+html.sb-ready #sidebar {
   transition: width 0.16s ease, opacity 0.14s ease;
 }
 #sidebar.resizing {
-  transition: opacity 0.14s ease;
+  transition: opacity 0.14s ease !important;
 }
-#sidebar.collapsed { display: none; }
-#sidebar.collapsed + .sb-resizer { display: none; }
-#sidebar.mini {
+#sidebar.collapsed,
+html:not(.sb-ready)[data-sb-mode="collapsed"] #sidebar { display: none; }
+#sidebar.collapsed + .sb-resizer,
+html:not(.sb-ready)[data-sb-mode="collapsed"] #sidebar + .sb-resizer { display: none; }
+#sidebar.mini,
+html:not(.sb-ready)[data-sb-mode="mini"] #sidebar {
   width: 50px !important;
   min-width: 50px;
 }

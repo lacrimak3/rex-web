@@ -858,6 +858,24 @@ kbd {
   user-select: none;
   margin-bottom: 6px;
 }
+.palette-backend-wrap {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted);
+}
+.palette-backend-wrap summary {
+  cursor: pointer;
+  user-select: none;
+  padding: 4px 6px;
+}
+.palette-backend-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 4px;
+}
 .palette-opts {
   width: 100%;
   box-sizing: border-box;

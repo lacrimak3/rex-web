@@ -43,12 +43,23 @@
     keymapBindings: [],
     paletteMode: 'blocks',
     paletteSelectedIdx: 0,
+    paletteBackendOpen: false,
     activePrompt: null,
     pendingUploadTarget: null,
     pendingDownloadTarget: null,
   };
 
   const TERMINAL_FLAVOR = 'com.superlogical.terminal.shell';
+  const BACKEND_FLAVOR_PREFIXES = [
+    'com.superlogical.fs.',
+    'com.superlogical.tunnel.',
+    'com.superlogical.onboarding.',
+  ];
+
+  function isBackendFlavor(flavor) {
+    if (!flavor) return false;
+    return BACKEND_FLAVOR_PREFIXES.some(p => flavor.startsWith(p));
+  }
   const PROMPT_ICONS = {
     document: '📄',
     folder: '📁',
@@ -1852,42 +1863,50 @@
   };
 
   // --- Block & Action Palette ---
-  function getPaletteItems() {
+  function getPaletteGroups() {
     const q = ($('palette-search').value || '').trim().toLowerCase();
     if (state.paletteMode === 'blocks') {
-      const items = [];
+      const primary = [];
+      const backend = [];
       if (state.flavorMeta.size > 0) {
         for (const meta of state.flavorMeta.values()) {
-          items.push({
+          const isBackend = isBackendFlavor(meta.flavor);
+          const item = {
             kind: 'block',
             id: meta.flavor,
             title: meta.title || shortFlavorName(meta.flavor),
             subtitle: meta.description || meta.flavor,
             detail: meta.flavor,
-            icon: meta.flavor === TERMINAL_FLAVOR ? '⌨' : '▣',
-          });
+            icon: meta.flavor === TERMINAL_FLAVOR ? '⌨' : (isBackend ? '⚙' : '▣'),
+            backend: isBackend,
+          };
+          if (isBackend) backend.push(item);
+          else primary.push(item);
         }
       } else {
-        items.push({
+        primary.push({
           kind: 'block',
           id: TERMINAL_FLAVOR,
           title: 'shell',
           subtitle: '기본 터미널 셸 블록',
           detail: TERMINAL_FLAVOR,
           icon: '⌨',
+          backend: false,
         });
       }
-      items.sort((a, b) => {
+      const sortFn = (a, b) => {
         if (a.id === TERMINAL_FLAVOR) return -1;
         if (b.id === TERMINAL_FLAVOR) return 1;
         return a.title.localeCompare(b.title);
-      });
-      if (!q) return items;
-      return items.filter(it =>
+      };
+      primary.sort(sortFn);
+      backend.sort(sortFn);
+      if (!q) return { primary, backend, q };
+      const match = it =>
         it.title.toLowerCase().includes(q) ||
         it.subtitle.toLowerCase().includes(q) ||
-        it.detail.toLowerCase().includes(q)
-      );
+        it.detail.toLowerCase().includes(q);
+      return { primary: primary.filter(match), backend: backend.filter(match), q };
     }
 
     const seen = new Set();
@@ -1904,24 +1923,35 @@
         subtitle: b.description || (b.when ? `scope: ${b.when}` : ''),
         detail: b.key || b.keys || '',
         icon: '⚡',
+        backend: false,
       });
     }
-    if (!q) return items;
-    return items.filter(it =>
+    const filtered = !q ? items : items.filter(it =>
       it.title.toLowerCase().includes(q) ||
       it.subtitle.toLowerCase().includes(q) ||
       it.id.toLowerCase().includes(q) ||
       it.detail.toLowerCase().includes(q)
     );
+    return { primary: filtered, backend: [], q };
+  }
+
+  function getPaletteItems() {
+    const { primary, backend, q } = getPaletteGroups();
+    const showBackend = state.paletteBackendOpen || (primary.length === 0 && q.length > 0);
+    return showBackend ? primary.concat(backend) : primary;
   }
 
   function renderPaletteList() {
     const listEl = $('palette-list');
-    const items = getPaletteItems();
-    if (state.paletteSelectedIdx >= items.length) state.paletteSelectedIdx = Math.max(0, items.length - 1);
+    const { primary, backend, q } = getPaletteGroups();
+    const showBackend = state.paletteBackendOpen || (primary.length === 0 && q.length > 0);
+    const selectable = showBackend ? primary.concat(backend) : primary;
+    if (state.paletteSelectedIdx >= selectable.length) {
+      state.paletteSelectedIdx = Math.max(0, selectable.length - 1);
+    }
     listEl.replaceChildren();
 
-    if (items.length === 0) {
+    if (primary.length === 0 && backend.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'palette-empty';
       empty.textContent = state.paletteMode === 'blocks'
@@ -1931,7 +1961,7 @@
       return;
     }
 
-    items.forEach((it, idx) => {
+    const renderBtn = (it, idx) => {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'palette-item' + (idx === state.paletteSelectedIdx ? ' selected' : '');
@@ -1959,12 +1989,35 @@
       }
       btn.onmouseenter = () => {
         state.paletteSelectedIdx = idx;
-        for (const el of listEl.children) el.classList.remove('selected');
+        for (const el of listEl.querySelectorAll('.palette-item')) el.classList.remove('selected');
         btn.classList.add('selected');
       };
       btn.onclick = () => executePaletteItem(it);
-      listEl.appendChild(btn);
+      return btn;
+    };
+
+    primary.forEach((it, idx) => {
+      listEl.appendChild(renderBtn(it, idx));
     });
+
+    if (backend.length > 0) {
+      const details = document.createElement('details');
+      details.className = 'palette-backend-wrap';
+      details.open = showBackend;
+      const summary = document.createElement('summary');
+      summary.textContent = `백엔드 / 서비스 블록 (${backend.length})`;
+      details.appendChild(summary);
+      const inner = document.createElement('div');
+      inner.className = 'palette-backend-list';
+      backend.forEach((it, bIdx) => {
+        inner.appendChild(renderBtn(it, primary.length + bIdx));
+      });
+      details.appendChild(inner);
+      details.ontoggle = () => {
+        state.paletteBackendOpen = details.open;
+      };
+      listEl.appendChild(details);
+    }
   }
 
   function setPaletteMode(mode) {
@@ -2053,6 +2106,7 @@
     refreshKeymap();
     $('palette-search').value = '';
     state.paletteSelectedIdx = 0;
+    state.paletteBackendOpen = false;
     setPaletteMode(state.paletteMode);
     $('palette-dialog').showModal();
     $('palette-search').focus();

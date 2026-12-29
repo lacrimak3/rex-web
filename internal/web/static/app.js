@@ -2882,7 +2882,9 @@
   }
 
   setSidebarMode(sidebarMode);
-  requestAnimationFrame(() => document.documentElement.classList.add('sb-ready'));
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => document.documentElement.classList.add('sb-ready'));
+  });
 
   $('btn-toggle-sb').onclick = () => {
     if (sidebarMode === 'collapsed') {

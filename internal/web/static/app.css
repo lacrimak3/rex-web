@@ -74,8 +74,8 @@ html, body {
 #sidebar.collapsed { display: none; }
 #sidebar.collapsed + .sb-resizer { display: none; }
 #sidebar.mini {
-  width: 60px !important;
-  min-width: 60px;
+  width: 50px !important;
+  min-width: 50px;
 }
 #sidebar.snap-collapse {
   opacity: 0.35;
@@ -134,27 +134,35 @@ html, body {
 }
 #sidebar.mini .sb-head {
   height: 40px;
-  padding: 0 6px;
-  gap: 2px;
+  padding: 0 4px;
+  gap: 0;
 }
 #sidebar.mini .sb-client-btn {
   flex: 0 0 auto;
-  width: 22px;
+  width: 18px;
   height: 26px;
   justify-content: center;
   padding: 0;
+}
+#sidebar.mini #btn-new-session {
+  width: 22px;
+  height: 24px;
 }
 #sidebar.mini .conn-label-text {
   display: none;
 }
 #sidebar.mini .sb-list {
-  padding: 8px 5px;
+  padding: 8px 4px;
   gap: 3px;
 }
 #sidebar.mini .session-item {
-  padding: 7px 6px;
-  gap: 5px;
+  padding: 7px 5px;
+  gap: 4px;
   justify-content: flex-start;
+}
+#sidebar.mini .session-item .dot {
+  width: 7px;
+  height: 7px;
 }
 #sidebar.mini .session-name,
 #sidebar.mini .session-actions {
@@ -165,14 +173,14 @@ html, body {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
+  text-overflow: clip;
   white-space: nowrap;
   font-size: 11px;
   font-weight: 500;
-  letter-spacing: -0.2px;
+  letter-spacing: -0.3px;
 }
 #sidebar.mini .sb-foot {
-  padding: 8px 6px;
+  padding: 8px 5px;
 }
 #sidebar.mini .pill-btn {
   padding: 5px 0;

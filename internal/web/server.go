@@ -11,9 +11,11 @@ import (
 	"html"
 	"io/fs"
 	"log"
+	"mime"
 	"net/http"
 	"net/url"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -38,6 +40,9 @@ type Server struct {
 	basePath  string
 	indexHTML []byte
 	staticH   http.Handler
+
+	clientsMu sync.RWMutex
+	clients   map[string]*rex.Client
 }
 
 func NormalizeBasePath(raw string) (string, error) {
@@ -97,6 +102,7 @@ func NewServer(cfg Config) *Server {
 		basePath:  base,
 		indexHTML: renderIndexHTML(rawIndex, base),
 		staticH:   http.FileServer(http.FS(sub)),
+		clients:   make(map[string]*rex.Client),
 	}
 }
 
@@ -147,8 +153,162 @@ func (s *Server) dispatch(w http.ResponseWriter, r *http.Request) {
 		s.handleLogin(w, r2)
 	case "/ws":
 		s.handleWS(w, r2)
+	case "/api/upload":
+		s.handleUpload(w, r2)
+	case "/api/download":
+		s.handleDownload(w, r2)
 	default:
 		s.handleStatic(w, r2)
+	}
+}
+
+func (s *Server) acquireRexClient(ctx context.Context, clientID, sessionID string) (*rex.Client, func(), error) {
+	if clientID != "" {
+		s.clientsMu.RLock()
+		c := s.clients[clientID]
+		s.clientsMu.RUnlock()
+		if c != nil {
+			select {
+			case <-c.Done():
+			default:
+				return c, func() {}, nil
+			}
+		}
+	}
+	label := s.cfg.ClientLabel
+	if label == "" {
+		label = "rex-web-xfer"
+	}
+	c, err := rex.Connect(ctx, s.cfg.RexSocket, label)
+	if err != nil {
+		return nil, nil, err
+	}
+	if _, err := c.Call(ctx, "session.attach", map[string]any{"session_id": sessionID}); err != nil {
+		c.Close()
+		return nil, nil, err
+	}
+	return c, c.Close, nil
+}
+
+func writeJSONError(w http.ResponseWriter, status int, msg string) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]any{"error": msg})
+}
+
+func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.isAuthed(r) {
+		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	if !s.originAllowed(r) {
+		writeJSONError(w, http.StatusForbidden, "forbidden origin")
+		return
+	}
+
+	q := r.URL.Query()
+	sessionID := strings.TrimSpace(q.Get("session_id"))
+	blockID := strings.TrimSpace(q.Get("block_id"))
+	clientID := strings.TrimSpace(q.Get("client_id"))
+	name := strings.TrimSpace(q.Get("name"))
+	if sessionID == "" || blockID == "" || name == "" {
+		writeJSONError(w, http.StatusBadRequest, "missing session_id, block_id, or name")
+		return
+	}
+
+	size := r.ContentLength
+	if rawSize := strings.TrimSpace(q.Get("size")); rawSize != "" {
+		parsed, err := strconv.ParseInt(rawSize, 10, 64)
+		if err != nil || parsed < 0 {
+			writeJSONError(w, http.StatusBadRequest, "invalid size")
+			return
+		}
+		size = parsed
+	}
+	if size < 0 {
+		writeJSONError(w, http.StatusBadRequest, "missing content length or size")
+		return
+	}
+
+	opts := rex.TerminalUploadOptions{
+		Name:  name,
+		Size:  size,
+		Batch: strings.TrimSpace(q.Get("batch")),
+	}
+	if opts.Batch != "" {
+		idx, err1 := strconv.Atoi(q.Get("index"))
+		cnt, err2 := strconv.Atoi(q.Get("count"))
+		if err1 != nil || err2 != nil || idx < 0 || cnt <= 0 || idx >= cnt {
+			writeJSONError(w, http.StatusBadRequest, "invalid batch index/count")
+			return
+		}
+		opts.Index = idx
+		opts.Count = cnt
+	}
+
+	rexClient, cleanup, err := s.acquireRexClient(r.Context(), clientID, sessionID)
+	if err != nil {
+		writeJSONError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	defer cleanup()
+
+	if err := rexClient.UploadTerminalFile(r.Context(), sessionID, blockID, opts, r.Body); err != nil {
+		writeJSONError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "name": name, "size": size})
+}
+
+func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.isAuthed(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+
+	q := r.URL.Query()
+	sessionID := strings.TrimSpace(q.Get("session_id"))
+	blockID := strings.TrimSpace(q.Get("block_id"))
+	clientID := strings.TrimSpace(q.Get("client_id"))
+	filePath := strings.TrimSpace(q.Get("path"))
+	if sessionID == "" || blockID == "" || filePath == "" {
+		http.Error(w, "missing session_id, block_id, or path", http.StatusBadRequest)
+		return
+	}
+
+	rexClient, cleanup, err := s.acquireRexClient(r.Context(), clientID, sessionID)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+	defer cleanup()
+
+	info, err := rexClient.BeginTerminalDownload(r.Context(), sessionID, blockID, filePath)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+
+	fname := info.Name
+	if fname == "" {
+		fname = path.Base(filePath)
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": fname}))
+	w.Header().Set("Cache-Control", "no-store")
+
+	if err := rexClient.StreamBytesDownload(r.Context(), info.Ticket, w); err != nil {
+		log.Printf("download stream %q failed: %v", filePath, err)
 	}
 }
 
@@ -327,7 +487,15 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		_ = wsConn.Write(ctx, websocket.MessageText, b)
 		return
 	}
-	defer rexClient.Close()
+	s.clientsMu.Lock()
+	s.clients[rexClient.ClientID] = rexClient
+	s.clientsMu.Unlock()
+	defer func() {
+		s.clientsMu.Lock()
+		delete(s.clients, rexClient.ClientID)
+		s.clientsMu.Unlock()
+		rexClient.Close()
+	}()
 
 	var writeMu sync.Mutex
 	sendJSON := func(v any) {

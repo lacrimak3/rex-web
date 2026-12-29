@@ -121,3 +121,88 @@ func TestBasePathRoutingAndAuth(t *testing.T) {
 		}
 	}
 }
+
+func TestFileTransferEndpointsValidation(t *testing.T) {
+	srv := NewServer(Config{
+		Token:        "secret-token",
+		AllowedHosts: []string{"example.test"},
+		BasePath:     "/rex",
+	})
+	h := srv.Handler()
+
+	// Out-of-base-path should 404.
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7696/api/upload", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("root /api/upload with basepath status=%d, want 404", rec.Code)
+	}
+
+	// Method checks.
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7696/rex/api/upload", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET /rex/api/upload status=%d, want 405", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7696/rex/api/download", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /rex/api/download status=%d, want 405", rec.Code)
+	}
+
+	// Auth checks.
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7696/rex/api/upload", strings.NewReader("hi"))
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthed upload status=%d, want 401", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7696/rex/api/download", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthed download status=%d, want 401", rec.Code)
+	}
+
+	// Origin check on upload.
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7696/rex/api/upload?session_id=s&block_id=b&name=a.txt", strings.NewReader("hi"))
+	req.Header.Set("X-RexWeb-Token", "secret-token")
+	req.Header.Set("Origin", "https://evil.example")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("bad origin upload status=%d, want 403", rec.Code)
+	}
+
+	// Missing required params.
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7696/rex/api/upload?session_id=s", strings.NewReader("hi"))
+	req.Header.Set("X-RexWeb-Token", "secret-token")
+	req.Header.Set("Origin", "https://example.test")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("missing upload params status=%d, want 400", rec.Code)
+	}
+
+	// Invalid batch index/count.
+	req = httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7696/rex/api/upload?session_id=s&block_id=b&name=a.txt&batch=abc&index=2&count=2", strings.NewReader("hi"))
+	req.Header.Set("X-RexWeb-Token", "secret-token")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid batch params status=%d, want 400", rec.Code)
+	}
+
+	// Missing download params.
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7696/rex/api/download?session_id=s&block_id=b", nil)
+	req.Header.Set("X-RexWeb-Token", "secret-token")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("missing download path status=%d, want 400", rec.Code)
+	}
+}

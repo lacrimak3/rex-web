@@ -37,7 +37,107 @@
 
     panes: new Map(),
     lastLayoutKey: null,
+
+    blockCreators: [],
+    flavorMeta: new Map(),
+    keymapBindings: [],
+    paletteMode: 'blocks',
+    paletteSelectedIdx: 0,
+    activePrompt: null,
+    pendingUploadTarget: null,
+    pendingDownloadTarget: null,
   };
+
+  const TERMINAL_FLAVOR = 'com.superlogical.terminal.shell';
+  const PROMPT_ICONS = {
+    document: '📄',
+    folder: '📁',
+    branch: '🌿',
+    terminal: '⌨',
+    code: '⟨/⟩',
+    server: '🖥',
+    database: '🗄',
+    package: '📦',
+    globe: '🌐',
+    link: '🔗',
+    person: '👤',
+    tag: '🏷',
+    clock: '🕒',
+    star: '★',
+    gear: '⚙',
+    plus: '＋',
+  };
+
+  function extractMethodNames(list) {
+    const set = new Set();
+    if (!Array.isArray(list)) return set;
+    for (const item of list) {
+      if (typeof item === 'string' && item.trim()) set.add(item.trim());
+      else if (item && typeof item === 'object' && typeof item.name === 'string' && item.name.trim()) {
+        set.add(item.name.trim());
+      }
+    }
+    return set;
+  }
+
+  function shortFlavorName(flavor) {
+    if (!flavor) return '';
+    const parts = flavor.split('.');
+    if (parts.length <= 2) return flavor;
+    const last = parts[parts.length - 1];
+    const prev = parts[parts.length - 2];
+    return last === prev ? last : `${prev}.${last}`;
+  }
+
+  function flavorSupportsMethod(flavor, method) {
+    if (!flavor || flavor === TERMINAL_FLAVOR) return true;
+    const meta = state.flavorMeta.get(flavor);
+    if (!meta || meta.methods.size === 0) return false;
+    return meta.methods.has(method);
+  }
+
+  async function refreshBlockCreators() {
+    try {
+      const res = await rpc('block_creator.list', {});
+      const creators = (res && (res.creators || res.block_creators)) || [];
+      state.blockCreators = Array.isArray(creators) ? creators : [];
+      const map = new Map();
+      for (const c of state.blockCreators) {
+        if (!c || typeof c !== 'object') continue;
+        const creatorId = c.id || c.creator_id || c.name || '';
+        const creatorMethods = extractMethodNames(c.methods);
+        const flavors = Array.isArray(c.flavors) ? c.flavors : [];
+        for (const f of flavors) {
+          const flavorId = typeof f === 'string' ? f : (f && (f.id || f.flavor || f.name));
+          if (!flavorId) continue;
+          const methods = new Set(creatorMethods);
+          if (f && typeof f === 'object') {
+            for (const m of extractMethodNames(f.methods)) methods.add(m);
+          }
+          map.set(flavorId, {
+            flavor: flavorId,
+            creatorId,
+            title: (f && typeof f === 'object' && (f.title || f.display_name || f.name)) || shortFlavorName(flavorId),
+            description: (f && typeof f === 'object' && f.description) || c.description || '',
+            methods,
+            raw: f,
+            creator: c,
+          });
+        }
+      }
+      state.flavorMeta = map;
+      if ($('palette-dialog') && $('palette-dialog').open) renderPaletteList();
+    } catch {}
+  }
+
+  async function refreshKeymap() {
+    try {
+      const res = await rpc('client.keymap', {});
+      const raw = (res && (res.bindings || res.keymap || res.actions)) || [];
+      state.keymapBindings = Array.isArray(raw) ? raw : [];
+      if ($('palette-dialog') && $('palette-dialog').open) renderPaletteList();
+    } catch {}
+  }
 
   function b64ToBytes(b64) {
     const bin = atob(b64);
@@ -164,6 +264,18 @@
         break;
       }
 
+      case 'stream_err':
+        renderBlockFallback(msg.block_id, msg.error || '스트림을 열 수 없습니다.');
+        break;
+
+      case 'write_err': {
+        const pane = state.panes.get(msg.block_id);
+        if (pane && pane.flavor && pane.flavor !== TERMINAL_FLAVOR && !pane.useBlockEventInput) {
+          pane.useBlockEventInput = true;
+        }
+        break;
+      }
+
       case 'event':
         handleRexEvent(msg.event);
         break;
@@ -211,6 +323,8 @@
     try {
       await rpc('session.attach_all', { event_scope: 'all' });
     } catch {}
+    refreshBlockCreators();
+    refreshKeymap();
     await refreshSessions();
     if (!state.activeSessionId && state.sessions.length > 0) {
       const target = pickInitialSessionId();
@@ -283,22 +397,29 @@
 
   async function fetchWindowMeta(sessionId, win) {
     for (const b of windowBlocks(win)) {
-      blockMethod(sessionId, b.block_id, 'title', {})
-        .then(res => {
-          if (res && typeof res.title === 'string') {
-            state.blockTitles.set(b.block_id, res.title);
-            updatePaneHeader(b.block_id);
-          }
-        }).catch(() => {});
-      blockMethod(sessionId, b.block_id, 'program_status', {})
-        .then(res => {
-          updateBlockStatus(b.block_id, res && res.records);
-        }).catch(() => {});
-      blockMethod(sessionId, b.block_id, 'ports', {})
-        .then(res => {
-          state.blockPorts.set(b.block_id, (res && res.ports) || []);
-          renderPorts();
-        }).catch(() => {});
+      const fl = b.flavor || b.type || TERMINAL_FLAVOR;
+      if (flavorSupportsMethod(fl, 'title')) {
+        blockMethod(sessionId, b.block_id, 'title', {})
+          .then(res => {
+            if (res && typeof res.title === 'string') {
+              state.blockTitles.set(b.block_id, res.title);
+              updatePaneHeader(b.block_id);
+            }
+          }).catch(() => {});
+      }
+      if (flavorSupportsMethod(fl, 'program_status')) {
+        blockMethod(sessionId, b.block_id, 'program_status', {})
+          .then(res => {
+            updateBlockStatus(b.block_id, res && res.records);
+          }).catch(() => {});
+      }
+      if (flavorSupportsMethod(fl, 'ports')) {
+        blockMethod(sessionId, b.block_id, 'ports', {})
+          .then(res => {
+            state.blockPorts.set(b.block_id, (res && res.ports) || []);
+            renderPorts();
+          }).catch(() => {});
+      }
     }
   }
 
@@ -463,6 +584,27 @@
       inner = topPayload.event;
       innerType = inner.type || '';
       innerPayload = (inner.payload && typeof inner.payload === 'object') ? inner.payload : inner;
+    }
+
+    if (topType === 'client_prompt_requested' || innerType === 'client_prompt_requested') {
+      openClientPrompt(topType === 'client_prompt_requested' ? topPayload : innerPayload);
+      return;
+    }
+    if (topType === 'client_prompt_ended' || innerType === 'client_prompt_ended') {
+      const p = topType === 'client_prompt_ended' ? topPayload : innerPayload;
+      closeClientPrompt(p && p.call_id, false);
+      return;
+    }
+    if (
+      topType === 'block_creators_changed' || topType === 'creator_changed' ||
+      innerType === 'block_creators_changed' || innerType === 'creator_changed'
+    ) {
+      refreshBlockCreators();
+      return;
+    }
+    if (topType === 'keymap_changed' || innerType === 'keymap_changed') {
+      refreshKeymap();
+      return;
     }
 
     if (innerType === 'block_event') {
@@ -746,6 +888,19 @@
       focusActiveTerminal();
     });
     addSep();
+    const canTransfer = flavorSupportsMethod(rec.flavor, 'upload_begin') || rec.flavor === TERMINAL_FLAVOR;
+    if (canTransfer) {
+      addItem('파일 업로드...', '', () => {
+        state.pendingUploadTarget = { sessionId: rec.sessionId, blockId: rec.blockId };
+        const inp = $('file-upload-input');
+        if (inp) {
+          inp.value = '';
+          inp.click();
+        }
+      });
+      addItem('파일 다운로드...', '', () => openDownloadDialog(rec));
+      addSep();
+    }
     addItem('오른쪽 분할', 'Alt+D', () => splitBlock(rec.blockId, 'right'));
     addItem('아래 분할', 'Alt+Shift+D', () => splitBlock(rec.blockId, 'below'));
     addItem('패인 닫기', 'Alt+W', () => closeBlock(rec.blockId));
@@ -1191,6 +1346,9 @@
           showToast(`라벨 변경 실패: ${err.message || err}`);
         }
       };
+      const flavorEl = document.createElement('span');
+      flavorEl.className = 'pane-flavor';
+      flavorEl.hidden = true;
       const title = document.createElement('span');
       title.className = 'pane-title';
       title.hidden = true;
@@ -1214,7 +1372,7 @@
       const btnZoom = mkBtn('⤢', '줌 토글 (Alt+Z)', () => toggleZoom(bid));
       const btnClose = mkBtn('×', '패인 닫기 (Alt+W)', () => closeBlock(bid));
 
-      head.append(dot, labelEl, title, status, sp, btnSplitR, btnSplitD, btnZoom, btnClose);
+      head.append(dot, labelEl, flavorEl, title, status, sp, btnSplitR, btnSplitD, btnZoom, btnClose);
 
       const body = document.createElement('div');
       body.className = 'pane-body';
@@ -1238,13 +1396,48 @@
         openContextMenu(rec, e.clientX, e.clientY);
       });
 
+      let dragDepth = 0;
+      const isFileDrag = e => {
+        if (draggingWindowId) return false;
+        const dt = e.dataTransfer;
+        return Boolean(dt && dt.types && Array.from(dt.types).includes('Files'));
+      };
+      body.addEventListener('dragenter', e => {
+        if (!isFileDrag(e)) return;
+        e.preventDefault();
+        dragDepth++;
+        body.classList.add('drop-active');
+      });
+      body.addEventListener('dragover', e => {
+        if (!isFileDrag(e)) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      });
+      body.addEventListener('dragleave', e => {
+        if (!isFileDrag(e)) return;
+        dragDepth = Math.max(0, dragDepth - 1);
+        if (dragDepth === 0) body.classList.remove('drop-active');
+      });
+      body.addEventListener('drop', e => {
+        if (!isFileDrag(e)) return;
+        e.preventDefault();
+        dragDepth = 0;
+        body.classList.remove('drop-active');
+        const files = Array.from((e.dataTransfer && e.dataTransfer.files) || []);
+        if (files.length > 0) {
+          uploadFilesToPane(rec, files);
+        }
+      });
+
       rec = {
         blockId: bid,
         sessionId,
         label: block.label || 'terminal',
+        flavor: block.flavor || block.type || TERMINAL_FLAVOR,
         el,
         dot,
         labelEl,
+        flavorEl,
         title,
         status,
         body,
@@ -1252,6 +1445,8 @@
         writing: 0,
         ro: null,
         mounted: false,
+        fallback: false,
+        useBlockEventInput: false,
         lastCols: 0,
         lastRows: 0,
       };
@@ -1260,6 +1455,7 @@
 
     rec.sessionId = sessionId;
     rec.label = block.label || rec.label;
+    if (block.flavor || block.type) rec.flavor = block.flavor || block.type;
     rec.el.classList.toggle('focused', bid === state.focusedBlockId);
     updatePaneHeader(bid);
     return rec.el;
@@ -1271,6 +1467,16 @@
     const label = rec.label || 'shell';
     rec.labelEl.textContent = label;
     rec.labelEl.title = `${label} (더블클릭하여 라벨 변경)`;
+    if (rec.flavorEl) {
+      if (rec.flavor && rec.flavor !== TERMINAL_FLAVOR) {
+        rec.flavorEl.textContent = shortFlavorName(rec.flavor);
+        rec.flavorEl.title = rec.flavor;
+        rec.flavorEl.hidden = false;
+      } else {
+        rec.flavorEl.textContent = '';
+        rec.flavorEl.hidden = true;
+      }
+    }
     const t = (state.blockTitles.get(blockId) || '').trim();
     if (t && t !== label) {
       rec.title.textContent = t;
@@ -1315,7 +1521,22 @@
       onData: d => {
         if (rec.writing > 0) return;
         acknowledgeBlockStatus(blockId);
-        sendWS({ t: 'write', session_id: rec.sessionId, block_id: blockId, data: d });
+        if (rec.useBlockEventInput) {
+          rpc('block.event', {
+            session_id: rec.sessionId,
+            block_id: blockId,
+            name: 'input',
+            payload: { data: d },
+          }).catch(() => {
+            rpc('client.key', {
+              session_id: rec.sessionId,
+              block_id: blockId,
+              key: d,
+            }).catch(() => {});
+          });
+        } else {
+          sendWS({ t: 'write', session_id: rec.sessionId, block_id: blockId, data: d });
+        }
       },
       onBinary: () => {},
       onClipboardWrite: text => {
@@ -1391,6 +1612,723 @@
 
     sendWS({ t: 'open_stream', session_id: sessionId, block_id: blockId });
   }
+
+  function renderBlockFallback(blockId, errMsg) {
+    const rec = state.panes.get(blockId);
+    if (!rec) return;
+    rec.fallback = true;
+    if (rec.ro) {
+      rec.ro.disconnect();
+      rec.ro = null;
+    }
+    if (rec.wt && rec.wt.destroy) {
+      try { rec.wt.destroy(); } catch {}
+      rec.wt = null;
+    }
+    if (rec.core && rec.core.dispose) {
+      try { rec.core.dispose(); } catch {}
+      rec.core = null;
+    }
+
+    const meta = state.flavorMeta.get(rec.flavor);
+    const methods = meta ? Array.from(meta.methods) : [];
+
+    const wrap = document.createElement('div');
+    wrap.className = 'block-fallback';
+
+    const head = document.createElement('div');
+    head.className = 'block-fallback-head';
+    const hTitle = document.createElement('div');
+    hTitle.className = 'block-fallback-title';
+    hTitle.textContent = (meta && meta.title) || rec.label || shortFlavorName(rec.flavor);
+    const hMeta = document.createElement('div');
+    hMeta.className = 'block-fallback-meta';
+    hMeta.textContent = `${rec.flavor} · ${rec.blockId}`;
+    const hDesc = document.createElement('div');
+    hDesc.className = 'block-fallback-desc';
+    hDesc.textContent = (meta && meta.description) || `터미널 스트림이 없는 블록입니다 (${errMsg}). 아래에서 블록 메서드를 직접 호출할 수 있습니다.`;
+    head.append(hTitle, hMeta, hDesc);
+    wrap.appendChild(head);
+
+    const out = document.createElement('pre');
+    out.className = 'block-fallback-out';
+    out.textContent = '메서드를 선택하거나 직접 입력해 실행하세요.';
+
+    const runMethod = async (methodName, rawArgs) => {
+      let args = {};
+      if (rawArgs && rawArgs.trim()) {
+        try {
+          args = JSON.parse(rawArgs);
+        } catch (err) {
+          out.textContent = `JSON 파싱 오류: ${err.message}`;
+          return;
+        }
+      }
+      out.textContent = `호출 중: ${methodName}...`;
+      try {
+        const res = await blockMethod(rec.sessionId, rec.blockId, methodName, args);
+        out.textContent = JSON.stringify(res, null, 2);
+      } catch (err) {
+        out.textContent = `오류: ${err.message || err}`;
+      }
+    };
+
+    const argsInput = document.createElement('textarea');
+    argsInput.className = 'palette-opts';
+    argsInput.rows = 2;
+    argsInput.placeholder = '메서드 인자 JSON (예: {"path": "."})';
+    argsInput.spellcheck = false;
+
+    if (methods.length > 0) {
+      const list = document.createElement('div');
+      list.className = 'block-method-list';
+      for (const m of methods) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'btn-secondary';
+        btn.textContent = m;
+        btn.onclick = () => runMethod(m, argsInput.value);
+        list.appendChild(btn);
+      }
+      wrap.appendChild(list);
+    }
+
+    const customRow = document.createElement('div');
+    customRow.className = 'palette-controls';
+    const customMethod = document.createElement('input');
+    customMethod.type = 'text';
+    customMethod.className = 'palette-input';
+    customMethod.style.marginBottom = '0';
+    customMethod.placeholder = '메서드 이름 직접 입력...';
+    customMethod.spellcheck = false;
+    const customBtn = document.createElement('button');
+    customBtn.type = 'button';
+    customBtn.className = 'btn-primary';
+    customBtn.textContent = '실행';
+    customBtn.onclick = () => {
+      const name = customMethod.value.trim();
+      if (name) runMethod(name, argsInput.value);
+    };
+    customRow.append(customMethod, customBtn);
+
+    wrap.append(argsInput, customRow, out);
+    rec.body.replaceChildren(wrap);
+  }
+
+  function makeBatchId() {
+    if (window.crypto && typeof window.crypto.randomUUID === 'function') {
+      return window.crypto.randomUUID();
+    }
+    return `batch-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+
+  async function uploadFilesToPane(rec, files) {
+    if (!rec || !files || files.length === 0) return;
+    const list = Array.from(files);
+    const isBatch = list.length > 1;
+    const batchId = isBatch ? makeBatchId() : '';
+    showToast(`파일 업로드 중... (${list.length}개)`, { durationMs: 30000 });
+
+    try {
+      await Promise.all(list.map(async (file, idx) => {
+        const qs = new URLSearchParams({
+          session_id: rec.sessionId,
+          block_id: rec.blockId,
+          name: file.name || `upload-${idx + 1}`,
+          size: String(file.size),
+        });
+        if (state.clientId) qs.set('client_id', state.clientId);
+        if (isBatch) {
+          qs.set('batch', batchId);
+          qs.set('index', String(idx));
+          qs.set('count', String(list.length));
+        }
+        const resp = await fetch(`${appPath('api/upload')}?${qs.toString()}`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          body: file,
+        });
+        if (!resp.ok) {
+          let msg = `HTTP ${resp.status}`;
+          try {
+            const j = await resp.json();
+            if (j && j.error) msg = j.error;
+          } catch {}
+          throw new Error(`${file.name}: ${msg}`);
+        }
+      }));
+      showToast(
+        list.length === 1
+          ? `업로드 완료: ${list[0].name}`
+          : `업로드 완료 (${list.length}개 파일)`,
+        { durationMs: 2500 }
+      );
+      focusActiveTerminal();
+    } catch (err) {
+      showToast(`업로드 실패: ${err.message || err}`, { durationMs: 4500 });
+    }
+  }
+
+  function parseFilenameFromDisposition(header, fallbackPath) {
+    if (header) {
+      const utf8Match = /filename\*=UTF-8''([^;\s]+)/i.exec(header);
+      if (utf8Match) {
+        try { return decodeURIComponent(utf8Match[1]); } catch {}
+      }
+      const plainMatch = /filename="([^"]+)"/i.exec(header) || /filename=([^;\s]+)/i.exec(header);
+      if (plainMatch) return plainMatch[1];
+    }
+    const clean = (fallbackPath || 'download').replace(/\/+$/, '');
+    const idx = clean.lastIndexOf('/');
+    return idx >= 0 ? clean.slice(idx + 1) : clean;
+  }
+
+  async function downloadFileFromPane(target, filePath) {
+    if (!target || !filePath) return;
+    const qs = new URLSearchParams({
+      session_id: target.sessionId,
+      block_id: target.blockId,
+      path: filePath,
+    });
+    if (state.clientId) qs.set('client_id', state.clientId);
+    showToast(`다운로드 중: ${filePath}`, { durationMs: 30000 });
+    try {
+      const resp = await fetch(`${appPath('api/download')}?${qs.toString()}`, {
+        method: 'GET',
+        credentials: 'same-origin',
+      });
+      if (!resp.ok) {
+        const txt = (await resp.text()).trim();
+        throw new Error(txt || `HTTP ${resp.status}`);
+      }
+      const blob = await resp.blob();
+      const filename = parseFilenameFromDisposition(resp.headers.get('Content-Disposition'), filePath);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+      showToast(`다운로드 완료: ${filename}`, { durationMs: 2500 });
+    } catch (err) {
+      showToast(`다운로드 실패: ${err.message || err}`, { durationMs: 4500 });
+    }
+  }
+
+  function openDownloadDialog(rec) {
+    state.pendingDownloadTarget = { sessionId: rec.sessionId, blockId: rec.blockId };
+    $('download-path').value = '';
+    $('download-dialog').showModal();
+    $('download-path').focus();
+  }
+
+  function closeDownloadDialog() {
+    const dlg = $('download-dialog');
+    if (dlg && dlg.open) dlg.close();
+    state.pendingDownloadTarget = null;
+  }
+
+  $('btn-download-close').onclick = closeDownloadDialog;
+  $('btn-download-cancel').onclick = closeDownloadDialog;
+  $('download-form').onsubmit = async e => {
+    e.preventDefault();
+    const filePath = $('download-path').value.trim();
+    const target = state.pendingDownloadTarget;
+    closeDownloadDialog();
+    if (target && filePath) {
+      await downloadFileFromPane(target, filePath);
+    }
+  };
+
+  $('file-upload-input').onchange = e => {
+    const files = e.target.files;
+    const target = state.pendingUploadTarget;
+    state.pendingUploadTarget = null;
+    if (target && files && files.length > 0) {
+      uploadFilesToPane(target, files);
+    }
+  };
+
+  // --- Block & Action Palette ---
+  function getPaletteItems() {
+    const q = ($('palette-search').value || '').trim().toLowerCase();
+    if (state.paletteMode === 'blocks') {
+      const items = [];
+      if (state.flavorMeta.size > 0) {
+        for (const meta of state.flavorMeta.values()) {
+          items.push({
+            kind: 'block',
+            id: meta.flavor,
+            title: meta.title || shortFlavorName(meta.flavor),
+            subtitle: meta.description || meta.flavor,
+            detail: meta.flavor,
+            icon: meta.flavor === TERMINAL_FLAVOR ? '⌨' : '▣',
+          });
+        }
+      } else {
+        items.push({
+          kind: 'block',
+          id: TERMINAL_FLAVOR,
+          title: 'shell',
+          subtitle: '기본 터미널 셸 블록',
+          detail: TERMINAL_FLAVOR,
+          icon: '⌨',
+        });
+      }
+      items.sort((a, b) => {
+        if (a.id === TERMINAL_FLAVOR) return -1;
+        if (b.id === TERMINAL_FLAVOR) return 1;
+        return a.title.localeCompare(b.title);
+      });
+      if (!q) return items;
+      return items.filter(it =>
+        it.title.toLowerCase().includes(q) ||
+        it.subtitle.toLowerCase().includes(q) ||
+        it.detail.toLowerCase().includes(q)
+      );
+    }
+
+    const seen = new Set();
+    const items = [];
+    for (const b of state.keymapBindings) {
+      if (!b || typeof b !== 'object') continue;
+      const action = b.action || b.name || b.id;
+      if (!action || seen.has(action)) continue;
+      seen.add(action);
+      items.push({
+        kind: 'action',
+        id: action,
+        title: b.title || action,
+        subtitle: b.description || (b.when ? `scope: ${b.when}` : ''),
+        detail: b.key || b.keys || '',
+        icon: '⚡',
+      });
+    }
+    if (!q) return items;
+    return items.filter(it =>
+      it.title.toLowerCase().includes(q) ||
+      it.subtitle.toLowerCase().includes(q) ||
+      it.id.toLowerCase().includes(q) ||
+      it.detail.toLowerCase().includes(q)
+    );
+  }
+
+  function renderPaletteList() {
+    const listEl = $('palette-list');
+    const items = getPaletteItems();
+    if (state.paletteSelectedIdx >= items.length) state.paletteSelectedIdx = Math.max(0, items.length - 1);
+    listEl.replaceChildren();
+
+    if (items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'palette-empty';
+      empty.textContent = state.paletteMode === 'blocks'
+        ? '일치하는 블록이 없습니다.'
+        : '등록된 액션이 없거나 검색 결과가 없습니다.';
+      listEl.appendChild(empty);
+      return;
+    }
+
+    items.forEach((it, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'palette-item' + (idx === state.paletteSelectedIdx ? ' selected' : '');
+      const ico = document.createElement('span');
+      ico.className = 'palette-item-icon';
+      ico.textContent = it.icon || '•';
+      const main = document.createElement('span');
+      main.className = 'palette-item-main';
+      const t = document.createElement('span');
+      t.className = 'palette-item-title';
+      t.textContent = it.title;
+      main.appendChild(t);
+      if (it.subtitle) {
+        const sub = document.createElement('span');
+        sub.className = 'palette-item-sub';
+        sub.textContent = it.subtitle;
+        main.appendChild(sub);
+      }
+      btn.append(ico, main);
+      if (it.detail) {
+        const det = document.createElement('span');
+        det.className = 'palette-item-detail';
+        det.textContent = it.detail;
+        btn.appendChild(det);
+      }
+      btn.onmouseenter = () => {
+        state.paletteSelectedIdx = idx;
+        for (const el of listEl.children) el.classList.remove('selected');
+        btn.classList.add('selected');
+      };
+      btn.onclick = () => executePaletteItem(it);
+      listEl.appendChild(btn);
+    });
+  }
+
+  function setPaletteMode(mode) {
+    state.paletteMode = mode;
+    state.paletteSelectedIdx = 0;
+    $('palette-tab-blocks').classList.toggle('active', mode === 'blocks');
+    $('palette-tab-actions').classList.toggle('active', mode === 'actions');
+    $('palette-placement').hidden = mode !== 'blocks';
+    $('palette-opts-wrap').hidden = mode !== 'blocks';
+    $('palette-search').placeholder = mode === 'blocks' ? '블록 검색 (flavor / 이름)...' : '액션 검색...';
+    renderPaletteList();
+    $('palette-search').focus();
+  }
+
+  async function openBlockFlavor(flavor, placement, rawOptions) {
+    if (!state.activeSessionId) {
+      showToast('먼저 세션을 선택하거나 만들어 주세요.');
+      return;
+    }
+    let options = null;
+    if (rawOptions && rawOptions.trim()) {
+      try {
+        options = JSON.parse(rawOptions);
+      } catch (err) {
+        showToast(`옵션 JSON 오류: ${err.message}`, { durationMs: 3500 });
+        return;
+      }
+    }
+    const block = { flavor };
+    if (options && typeof options === 'object' && Object.keys(options).length > 0) {
+      block.options = options;
+    } else if (flavor === TERMINAL_FLAVOR) {
+      const cwd = await resolveBlockCwd(state.activeSessionId, state.focusedBlockId);
+      if (cwd) block.options = { cwd };
+    }
+
+    try {
+      if (placement === 'tab' || !state.focusedBlockId) {
+        const res = await rpc('session.new_window', {
+          session_id: state.activeSessionId,
+          focus: true,
+          layout: { block },
+        });
+        if (res && res.window_id) state.activeWindowId = res.window_id;
+      } else {
+        await rpc('session.new_split', {
+          session_id: state.activeSessionId,
+          anchor_id: state.focusedBlockId,
+          direction: placement === 'below' ? 'vertical' : 'horizontal',
+          side: 'after',
+          ratio: 0.5,
+          focus: true,
+          layout: { block },
+        });
+      }
+      await refreshView(state.activeSessionId);
+    } catch (err) {
+      showToast(`블록 열기 실패: ${err.message || err}`, { durationMs: 3500 });
+    }
+  }
+
+  async function runRexAction(actionName) {
+    const payload = { action: actionName };
+    if (state.activeSessionId) payload.session_id = state.activeSessionId;
+    if (state.activeWindowId) payload.window_id = state.activeWindowId;
+    if (state.focusedBlockId) payload.block_id = state.focusedBlockId;
+    try {
+      await rpc('client.action', payload);
+    } catch (err) {
+      showToast(`액션 실행 실패: ${err.message || err}`, { durationMs: 3500 });
+    }
+  }
+
+  async function executePaletteItem(it) {
+    if (!it) return;
+    closePaletteDialog();
+    if (it.kind === 'block') {
+      await openBlockFlavor(it.id, $('palette-placement').value, $('palette-opts').value);
+    } else {
+      await runRexAction(it.id);
+    }
+  }
+
+  function openPaletteDialog() {
+    refreshBlockCreators();
+    refreshKeymap();
+    $('palette-search').value = '';
+    state.paletteSelectedIdx = 0;
+    setPaletteMode(state.paletteMode);
+    $('palette-dialog').showModal();
+    $('palette-search').focus();
+  }
+
+  function closePaletteDialog() {
+    const dlg = $('palette-dialog');
+    if (dlg && dlg.open) dlg.close();
+    focusActiveTerminal();
+  }
+
+  $('btn-palette').onclick = openPaletteDialog;
+  $('btn-palette-close').onclick = closePaletteDialog;
+  $('palette-tab-blocks').onclick = () => setPaletteMode('blocks');
+  $('palette-tab-actions').onclick = () => setPaletteMode('actions');
+  $('palette-search').oninput = () => {
+    state.paletteSelectedIdx = 0;
+    renderPaletteList();
+  };
+  $('palette-search').onkeydown = e => {
+    const items = getPaletteItems();
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (items.length) {
+        state.paletteSelectedIdx = (state.paletteSelectedIdx + 1) % items.length;
+        renderPaletteList();
+      }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (items.length) {
+        state.paletteSelectedIdx = (state.paletteSelectedIdx - 1 + items.length) % items.length;
+        renderPaletteList();
+      }
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (items[state.paletteSelectedIdx]) {
+        executePaletteItem(items[state.paletteSelectedIdx]);
+      }
+    }
+  };
+
+  // --- Custom UI (rex.ui.input / rex.ui.pick) ---
+  function getFilteredPromptItems(ap) {
+    const items = (ap && ap.prompt && Array.isArray(ap.prompt.items)) ? ap.prompt.items : [];
+    const q = ($('prompt-input').value || '').trim().toLowerCase();
+    if (!q) return items;
+    return items.filter(it => {
+      const hay = [it.title, it.subtitle, it.detail, it.id].filter(Boolean).join(' ').toLowerCase();
+      return hay.includes(q);
+    });
+  }
+
+  function renderPromptList() {
+    const ap = state.activePrompt;
+    const listEl = $('prompt-list');
+    if (!ap || !ap.prompt || ap.prompt.kind !== 'pick') {
+      listEl.hidden = true;
+      return;
+    }
+    listEl.hidden = false;
+    const items = getFilteredPromptItems(ap);
+    if (ap.activeIndex >= items.length) ap.activeIndex = Math.max(0, items.length - 1);
+    listEl.replaceChildren();
+
+    if (items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'palette-empty';
+      empty.textContent = ap.prompt.allow_other
+        ? 'Enter를 눌러 입력한 값을 그대로 사용합니다.'
+        : '일치하는 항목이 없습니다.';
+      listEl.appendChild(empty);
+      return;
+    }
+
+    items.forEach((it, idx) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const checked = ap.selectedIds.has(it.id);
+      btn.className = 'palette-item' + (idx === ap.activeIndex ? ' selected' : '');
+
+      const ico = document.createElement('span');
+      ico.className = 'palette-item-icon';
+      if (ap.prompt.multiple) {
+        ico.textContent = checked ? '☑' : '☐';
+      } else {
+        ico.textContent = (it.icon && PROMPT_ICONS[it.icon]) || '•';
+      }
+      const main = document.createElement('span');
+      main.className = 'palette-item-main';
+      const t = document.createElement('span');
+      t.className = 'palette-item-title';
+      t.textContent = it.title || it.id;
+      main.appendChild(t);
+      if (it.subtitle) {
+        const sub = document.createElement('span');
+        sub.className = 'palette-item-sub';
+        sub.textContent = it.subtitle;
+        main.appendChild(sub);
+      }
+      btn.append(ico, main);
+      if (it.detail) {
+        const det = document.createElement('span');
+        det.className = 'palette-item-detail';
+        det.textContent = it.detail;
+        btn.appendChild(det);
+      }
+      btn.onmouseenter = () => {
+        ap.activeIndex = idx;
+        for (const el of listEl.children) el.classList.remove('selected');
+        btn.classList.add('selected');
+      };
+      btn.onclick = () => {
+        if (ap.prompt.multiple) {
+          if (ap.selectedIds.has(it.id)) ap.selectedIds.delete(it.id);
+          else ap.selectedIds.add(it.id);
+          renderPromptList();
+          $('prompt-input').focus();
+        } else {
+          replyClientPrompt({ ids: [it.id] });
+        }
+      };
+      listEl.appendChild(btn);
+    });
+  }
+
+  function replyClientPrompt(resultObj) {
+    const ap = state.activePrompt;
+    if (!ap || ap.replied) return;
+    ap.replied = true;
+    clearTimeout(ap.timer);
+    state.activePrompt = null;
+    const dlg = $('prompt-dialog');
+    if (dlg && dlg.open) dlg.close();
+    rpc('client.reply', {
+      call_id: ap.callId,
+      result: resultObj,
+    }).catch(() => {});
+    focusActiveTerminal();
+  }
+
+  function closeClientPrompt(callId, sendCancel = true) {
+    const ap = state.activePrompt;
+    if (!ap) return;
+    if (callId && ap.callId !== callId) return;
+    if (sendCancel) {
+      replyClientPrompt({ cancelled: true });
+      return;
+    }
+    ap.replied = true;
+    clearTimeout(ap.timer);
+    state.activePrompt = null;
+    const dlg = $('prompt-dialog');
+    if (dlg && dlg.open) dlg.close();
+    focusActiveTerminal();
+  }
+
+  function openClientPrompt(data) {
+    if (!data || !data.call_id || !data.prompt) return;
+    if (state.activePrompt) closeClientPrompt(state.activePrompt.callId, false);
+
+    const prompt = data.prompt;
+    const kind = prompt.kind === 'pick' ? 'pick' : 'input';
+    const selectedIds = new Set();
+    if (kind === 'pick' && Array.isArray(prompt.items)) {
+      for (const it of prompt.items) {
+        if (it && it.selected && it.id !== undefined) selectedIds.add(it.id);
+      }
+    }
+    const ap = {
+      callId: data.call_id,
+      action: data.action || '',
+      prompt: { ...prompt, kind },
+      selectedIds,
+      activeIndex: 0,
+      replied: false,
+      timer: null,
+    };
+    if (typeof data.timeout_ms === 'number' && data.timeout_ms > 0) {
+      ap.timer = setTimeout(() => closeClientPrompt(ap.callId, false), data.timeout_ms);
+    }
+    state.activePrompt = ap;
+
+    $('prompt-title').textContent = prompt.title || (kind === 'pick' ? '선택' : '입력');
+    const badge = $('prompt-badge');
+    const badgeParts = [];
+    if (ap.action) badgeParts.push(ap.action);
+    if (kind === 'pick' && prompt.multiple) badgeParts.push('다중 선택');
+    if (badgeParts.length) {
+      badge.textContent = badgeParts.join(' · ');
+      badge.hidden = false;
+    } else {
+      badge.hidden = true;
+    }
+
+    const inp = $('prompt-input');
+    inp.value = kind === 'input' ? (prompt.value || '') : '';
+    inp.placeholder = prompt.placeholder || (
+      kind === 'pick'
+        ? (prompt.allow_other ? '검색 또는 직접 입력...' : '항목 검색...')
+        : ''
+    );
+    $('btn-prompt-confirm').textContent = prompt.confirm || '확인';
+
+    renderPromptList();
+    const dlg = $('prompt-dialog');
+    if (!dlg.open) dlg.showModal();
+    inp.focus();
+    if (kind === 'input' && inp.value) inp.select();
+  }
+
+  $('btn-prompt-close').onclick = () => closeClientPrompt(null, true);
+  $('btn-prompt-cancel').onclick = () => closeClientPrompt(null, true);
+  $('prompt-dialog').addEventListener('cancel', e => {
+    e.preventDefault();
+    closeClientPrompt(null, true);
+  });
+  $('prompt-input').oninput = () => {
+    if (state.activePrompt && state.activePrompt.prompt.kind === 'pick') {
+      state.activePrompt.activeIndex = 0;
+      renderPromptList();
+    }
+  };
+  $('prompt-input').onkeydown = e => {
+    const ap = state.activePrompt;
+    if (!ap || ap.prompt.kind !== 'pick') return;
+    const items = getFilteredPromptItems(ap);
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      if (items.length) {
+        ap.activeIndex = (ap.activeIndex + 1) % items.length;
+        renderPromptList();
+      }
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (items.length) {
+        ap.activeIndex = (ap.activeIndex - 1 + items.length) % items.length;
+        renderPromptList();
+      }
+    } else if (e.key === ' ' && ap.prompt.multiple && !$('prompt-input').value.trim()) {
+      e.preventDefault();
+      const cur = items[ap.activeIndex];
+      if (cur) {
+        if (ap.selectedIds.has(cur.id)) ap.selectedIds.delete(cur.id);
+        else ap.selectedIds.add(cur.id);
+        renderPromptList();
+      }
+    }
+  };
+  $('prompt-form').onsubmit = e => {
+    e.preventDefault();
+    const ap = state.activePrompt;
+    if (!ap) return;
+    const val = $('prompt-input').value;
+    if (ap.prompt.kind === 'input') {
+      replyClientPrompt({ text: val });
+      return;
+    }
+    const items = getFilteredPromptItems(ap);
+    if (ap.prompt.multiple) {
+      if (ap.selectedIds.size > 0) {
+        replyClientPrompt({ ids: Array.from(ap.selectedIds) });
+      } else if (items[ap.activeIndex]) {
+        replyClientPrompt({ ids: [items[ap.activeIndex].id] });
+      } else if (ap.prompt.allow_other && val.trim()) {
+        replyClientPrompt({ text: val.trim() });
+      } else {
+        replyClientPrompt({ ids: [] });
+      }
+      return;
+    }
+    if (items[ap.activeIndex]) {
+      replyClientPrompt({ ids: [items[ap.activeIndex].id] });
+    } else if (ap.prompt.allow_other && val.trim()) {
+      replyClientPrompt({ text: val.trim() });
+    }
+  };
 
   function teardownUnusedPanes(keepIds) {
     for (const [id, rec] of state.panes) {
@@ -1667,7 +2605,13 @@
         return;
       }
     }
-    if ($('new-session-dialog').open || $('help-dialog').open) return;
+    if (
+      $('new-session-dialog').open ||
+      $('help-dialog').open ||
+      $('palette-dialog').open ||
+      $('prompt-dialog').open ||
+      $('download-dialog').open
+    ) return;
 
     const code = e.code || '';
     const key = (e.key || '').toLowerCase();
@@ -1734,6 +2678,10 @@
       e.preventDefault();
       e.stopPropagation();
       closeBlock(state.focusedBlockId);
+    } else if (!e.shiftKey && (code === 'KeyP' || key === 'p')) {
+      e.preventDefault();
+      e.stopPropagation();
+      openPaletteDialog();
     }
   }, true);
 

@@ -37,6 +37,7 @@
         <button id="btn-new-tab" class="icon-btn" title="새 탭 (Alt+T)">+</button>
         <div class="spacer"></div>
         <div id="ports-bar" class="ports-bar"></div>
+        <button id="btn-palette" class="icon-btn" title="블록 / 액션 팔레트 (Alt+P)">⌘</button>
         <button id="btn-help" class="icon-btn" title="단축키">?</button>
       </header>
 
@@ -73,6 +74,7 @@
       <button id="btn-help-close" class="icon-btn">×</button>
     </div>
     <ul class="shortcut-list">
+      <li><kbd>Alt</kbd>+<kbd>P</kbd> 블록 / 액션 팔레트</li>
       <li><kbd>Alt</kbd>+<kbd>1..9</kbd> 탭 전환</li>
       <li><kbd>Alt</kbd>+<kbd>T</kbd> 새 탭 열기</li>
       <li><kbd>Alt</kbd>+<kbd>D</kbd> 오른쪽으로 패인 분할</li>
@@ -82,9 +84,70 @@
       <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> / <kbd>Ctrl</kbd>+<kbd>Insert</kbd> 선택 복사</li>
       <li><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>V</kbd> / <kbd>Shift</kbd>+<kbd>Insert</kbd> 붙여넣기</li>
       <li><kbd>Shift</kbd>+드래그 TUI 마우스 우회 텍스트 선택</li>
+      <li>파일 드래그&amp;드롭 원격 터미널로 업로드</li>
     </ul>
   </dialog>
 
+  <dialog id="palette-dialog" class="palette-dlg">
+    <div class="dlg-head">
+      <h2>블록 / 액션 팔레트</h2>
+      <button type="button" id="btn-palette-close" class="icon-btn">×</button>
+    </div>
+    <div class="palette-controls">
+      <div class="palette-tabs">
+        <button type="button" id="palette-tab-blocks" class="palette-tab active">블록 열기</button>
+        <button type="button" id="palette-tab-actions" class="palette-tab">액션 실행</button>
+      </div>
+      <select id="palette-placement" class="palette-select" title="새 블록 배치 위치">
+        <option value="right">오른쪽 분할</option>
+        <option value="below">아래 분할</option>
+        <option value="tab">새 탭</option>
+      </select>
+    </div>
+    <input id="palette-search" class="palette-input" type="text" placeholder="블록 또는 액션 검색..." autocomplete="off" spellcheck="false">
+    <div id="palette-list" class="palette-list"></div>
+    <details id="palette-opts-wrap" class="palette-opts-wrap">
+      <summary>블록 옵션 (JSON, 선택)</summary>
+      <textarea id="palette-opts" class="palette-opts" rows="3" placeholder='{"cwd": "/path"}' spellcheck="false"></textarea>
+    </details>
+  </dialog>
+
+  <dialog id="prompt-dialog" class="palette-dlg">
+    <div class="dlg-head">
+      <div class="prompt-head-title">
+        <h2 id="prompt-title">입력</h2>
+        <span id="prompt-badge" class="prompt-badge" hidden></span>
+      </div>
+      <button type="button" id="btn-prompt-close" class="icon-btn">×</button>
+    </div>
+    <form id="prompt-form" class="prompt-form">
+      <input id="prompt-input" class="palette-input" type="text" autocomplete="off">
+      <div id="prompt-list" class="palette-list" hidden></div>
+      <div class="dlg-actions">
+        <button type="button" id="btn-prompt-cancel" class="btn-secondary">취소</button>
+        <button type="submit" id="btn-prompt-confirm" class="btn-primary">확인</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="download-dialog">
+    <div class="dlg-head">
+      <h2>원격 파일 다운로드</h2>
+      <button type="button" id="btn-download-close" class="icon-btn">×</button>
+    </div>
+    <form id="download-form" class="dlg-form">
+      <label class="dlg-field">
+        <span>원격 파일 경로</span>
+        <input id="download-path" type="text" placeholder="예: ./output.log 또는 /tmp/file.txt" autocomplete="off" spellcheck="false" required>
+      </label>
+      <div class="dlg-actions">
+        <button type="button" id="btn-download-cancel" class="btn-secondary">취소</button>
+        <button type="submit" class="btn-primary">다운로드</button>
+      </div>
+    </form>
+  </dialog>
+
+  <input id="file-upload-input" type="file" multiple hidden>
   <div id="term-context-menu" class="ctx-menu" hidden></div>
   <div id="toast" class="toast" hidden></div>
 

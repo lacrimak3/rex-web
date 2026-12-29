@@ -542,11 +542,6 @@ html, body {
   background: rgba(138, 180, 248, 0.16);
   border: 2px solid var(--accent);
   border-radius: 6px;
-  display: grid;
-  place-items: center;
-  color: var(--text);
-  font-size: 12px;
-  font-weight: 600;
 }
 .pane-drop-indicator[data-zone="left"]   { top: 4px; bottom: 4px; left: 4px; width: calc(50% - 6px); }
 .pane-drop-indicator[data-zone="right"]  { top: 4px; bottom: 4px; right: 4px; width: calc(50% - 6px); }

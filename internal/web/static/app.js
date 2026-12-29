@@ -1142,14 +1142,6 @@
     }
   }
 
-  const DROP_ZONE_LABELS = {
-    left: '왼쪽에 붙이기',
-    right: '오른쪽에 붙이기',
-    top: '위쪽에 붙이기',
-    bottom: '아래쪽에 붙이기',
-    swap: '위치 바꾸기',
-  };
-
   function clearPaneDropIndicators() {
     for (const el of document.querySelectorAll('.pane-drop-indicator')) {
       el.remove();
@@ -1180,7 +1172,6 @@
     }
     if (ind.dataset.zone !== zone) {
       ind.dataset.zone = zone;
-      ind.textContent = DROP_ZONE_LABELS[zone] || '';
     }
   }
 

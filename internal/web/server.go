@@ -14,6 +14,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"strconv"
 	"strings"
@@ -154,6 +155,8 @@ func (s *Server) dispatch(w http.ResponseWriter, r *http.Request) {
 		s.handleLogin(w, r2)
 	case "/ws":
 		s.handleWS(w, r2)
+	case "/api/hosts":
+		s.handleHosts(w, r2)
 	case "/api/upload":
 		s.handleUpload(w, r2)
 	case "/api/download":
@@ -163,7 +166,146 @@ func (s *Server) dispatch(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (s *Server) acquireRexClient(ctx context.Context, clientID, sessionID string) (*rex.Client, func(), error) {
+type hostSessionSummary struct {
+	SessionID string `json:"session_id"`
+	Label     string `json:"label"`
+}
+
+type hostInfo struct {
+	Label       string               `json:"label"`
+	DisplayName string               `json:"display_name"`
+	Local       bool                 `json:"local,omitempty"`
+	Endpoints   []string             `json:"endpoints,omitempty"`
+	Online      bool                 `json:"online"`
+	Sessions    []hostSessionSummary `json:"sessions"`
+}
+
+func (s *Server) fetchHostSessions(ctx context.Context, endpoints []string) ([]hostSessionSummary, bool) {
+	qCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	defer cancel()
+
+	label := s.cfg.ClientLabel
+	if label == "" {
+		label = "rex-web-hosts"
+	}
+	c, err := rex.ConnectAny(qCtx, endpoints, label)
+	if err != nil {
+		return nil, false
+	}
+	defer c.Close()
+
+	raw, err := c.Call(qCtx, "session.list", map[string]any{})
+	if err != nil {
+		return nil, true
+	}
+	var resp struct {
+		Sessions []hostSessionSummary `json:"sessions"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, true
+	}
+	if resp.Sessions == nil {
+		return []hostSessionSummary{}, true
+	}
+	return resp.Sessions, true
+}
+
+func (s *Server) listRemoteHosts(ctx context.Context) ([]rex.HostEntry, error) {
+	qCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	label := s.cfg.ClientLabel
+	if label == "" {
+		label = "rex-web-hosts"
+	}
+	c, err := rex.Connect(qCtx, s.cfg.RexSocket, label)
+	if err != nil {
+		return nil, err
+	}
+	defer c.Close()
+	return c.ListHosts(qCtx)
+}
+
+func (s *Server) resolveHostEndpoints(ctx context.Context, hostLabel string) (string, []string, error) {
+	h := strings.TrimSpace(hostLabel)
+	if h == "" || strings.EqualFold(h, "local") {
+		return "local", []string{s.cfg.RexSocket}, nil
+	}
+	remotes, err := s.listRemoteHosts(ctx)
+	if err != nil {
+		return "", nil, fmt.Errorf("load rex hosts: %w", err)
+	}
+	for _, r := range remotes {
+		if strings.EqualFold(r.Label, h) {
+			if len(r.Endpoints) == 0 {
+				return "", nil, fmt.Errorf("host %q has no endpoints", r.Label)
+			}
+			return r.Label, r.Endpoints, nil
+		}
+	}
+	return "", nil, fmt.Errorf("unknown host %q", h)
+}
+
+func (s *Server) handleHosts(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.isAuthed(r) {
+		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+	localName := "local"
+	if hn, err := os.Hostname(); err == nil && strings.TrimSpace(hn) != "" {
+		localName = strings.TrimSpace(hn)
+	}
+	out := []hostInfo{{
+		Label:       "local",
+		DisplayName: localName,
+		Local:       true,
+		Sessions:    []hostSessionSummary{},
+	}}
+	remotes, err := s.listRemoteHosts(r.Context())
+	if err == nil {
+		for _, h := range remotes {
+			if strings.TrimSpace(h.Label) == "" || len(h.Endpoints) == 0 {
+				continue
+			}
+			out = append(out, hostInfo{
+				Label:       h.Label,
+				DisplayName: h.Label,
+				Endpoints:   h.Endpoints,
+				Sessions:    []hostSessionSummary{},
+			})
+		}
+	} else {
+		log.Printf("listRemoteHosts failed: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for i := range out {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			eps := out[idx].Endpoints
+			if out[idx].Local {
+				eps = []string{s.cfg.RexSocket}
+			}
+			sessions, online := s.fetchHostSessions(r.Context(), eps)
+			out[idx].Online = online
+			if sessions != nil {
+				out[idx].Sessions = sessions
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(map[string]any{"hosts": out})
+}
+
+func (s *Server) acquireRexClient(ctx context.Context, clientID, sessionID, hostLabel string) (*rex.Client, func(), error) {
 	if clientID != "" {
 		s.clientsMu.RLock()
 		c := s.clients[clientID]
@@ -176,11 +318,15 @@ func (s *Server) acquireRexClient(ctx context.Context, clientID, sessionID strin
 			}
 		}
 	}
+	_, endpoints, err := s.resolveHostEndpoints(ctx, hostLabel)
+	if err != nil {
+		return nil, nil, err
+	}
 	label := s.cfg.ClientLabel
 	if label == "" {
 		label = "rex-web-xfer"
 	}
-	c, err := rex.Connect(ctx, s.cfg.RexSocket, label)
+	c, err := rex.ConnectAny(ctx, endpoints, label)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -215,6 +361,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 	sessionID := strings.TrimSpace(q.Get("session_id"))
 	blockID := strings.TrimSpace(q.Get("block_id"))
 	clientID := strings.TrimSpace(q.Get("client_id"))
+	hostLabel := strings.TrimSpace(q.Get("host"))
 	name := strings.TrimSpace(q.Get("name"))
 	if sessionID == "" || blockID == "" || name == "" {
 		writeJSONError(w, http.StatusBadRequest, "missing session_id, block_id, or name")
@@ -251,7 +398,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		opts.Count = cnt
 	}
 
-	rexClient, cleanup, err := s.acquireRexClient(r.Context(), clientID, sessionID)
+	rexClient, cleanup, err := s.acquireRexClient(r.Context(), clientID, sessionID, hostLabel)
 	if err != nil {
 		writeJSONError(w, http.StatusBadGateway, err.Error())
 		return
@@ -281,13 +428,14 @@ func (s *Server) handleDownload(w http.ResponseWriter, r *http.Request) {
 	sessionID := strings.TrimSpace(q.Get("session_id"))
 	blockID := strings.TrimSpace(q.Get("block_id"))
 	clientID := strings.TrimSpace(q.Get("client_id"))
+	hostLabel := strings.TrimSpace(q.Get("host"))
 	filePath := strings.TrimSpace(q.Get("path"))
 	if sessionID == "" || blockID == "" || filePath == "" {
 		http.Error(w, "missing session_id, block_id, or path", http.StatusBadRequest)
 		return
 	}
 
-	rexClient, cleanup, err := s.acquireRexClient(r.Context(), clientID, sessionID)
+	rexClient, cleanup, err := s.acquireRexClient(r.Context(), clientID, sessionID, hostLabel)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
@@ -481,9 +629,18 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		label = "browser"
 	}
 
-	rexClient, err := rex.Connect(ctx, s.cfg.RexSocket, label)
+	hostParam := strings.TrimSpace(r.URL.Query().Get("host"))
+	resolvedHost, endpoints, err := s.resolveHostEndpoints(ctx, hostParam)
 	if err != nil {
-		log.Printf("rex connect failed: %v", err)
+		log.Printf("rex host resolve failed (host=%q): %v", hostParam, err)
+		b, _ := json.Marshal(map[string]any{"t": "error", "message": err.Error()})
+		_ = wsConn.Write(ctx, websocket.MessageText, b)
+		return
+	}
+
+	rexClient, err := rex.ConnectAny(ctx, endpoints, label)
+	if err != nil {
+		log.Printf("rex connect failed (host=%q): %v", resolvedHost, err)
 		b, _ := json.Marshal(map[string]any{"t": "error", "message": err.Error()})
 		_ = wsConn.Write(ctx, websocket.MessageText, b)
 		return
@@ -514,6 +671,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 		"client_id": rexClient.ClientID,
 		"revision":  rexClient.Revision,
 		"label":     label,
+		"host":      resolvedHost,
 	})
 
 	var streamsMu sync.Mutex

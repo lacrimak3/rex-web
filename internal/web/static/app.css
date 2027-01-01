@@ -137,6 +137,135 @@ html:not(.sb-ready)[data-sb-mode="mini"] #sidebar {
 .session-short {
   display: none;
 }
+.host-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.host-group + .host-group {
+  margin-top: 10px;
+}
+.host-group-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  user-select: none;
+  transition: background 0.12s, color 0.12s;
+}
+.host-group-head:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text);
+}
+.host-group.active-host > .host-group-head {
+  color: var(--text);
+}
+.host-icon {
+  width: 14px;
+  height: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+.host-icon svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+.host-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.host-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.host-add-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s, background 0.12s, color 0.12s;
+}
+.host-group-head:hover .host-add-btn,
+.host-add-btn:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+.host-add-btn:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text);
+}
+.host-add-btn svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+.host-chevron {
+  width: 18px;
+  height: 18px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  opacity: 0;
+  transition: opacity 0.12s, transform 0.14s ease;
+}
+.host-group-head:hover .host-chevron {
+  opacity: 0.9;
+}
+.host-group.collapsed .host-chevron {
+  opacity: 0.7;
+  transform: rotate(-90deg);
+}
+.host-chevron svg {
+  width: 13px;
+  height: 13px;
+  display: block;
+}
+.host-sessions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.host-group.collapsed .host-sessions {
+  display: none;
+}
+.host-meta-row {
+  padding: 5px 10px 5px 24px;
+  font-size: 11px;
+  color: var(--muted);
+  opacity: 0.72;
+  user-select: none;
+}
+.host-meta-row.offline {
+  cursor: pointer;
+}
+.host-meta-row.offline:hover {
+  opacity: 1;
+  color: var(--text);
+}
 #sidebar.mini .sb-head {
   height: 40px;
   padding: 0 4px;
@@ -154,6 +283,19 @@ html:not(.sb-ready)[data-sb-mode="mini"] #sidebar {
   height: 24px;
 }
 #sidebar.mini .conn-label-text {
+  display: none;
+}
+#sidebar.mini #btn-refresh-hosts {
+  display: none;
+}
+#sidebar.mini .host-group-head {
+  justify-content: center;
+  padding: 5px 4px;
+  gap: 0;
+}
+#sidebar.mini .host-name,
+#sidebar.mini .host-actions,
+#sidebar.mini .host-meta-row {
   display: none;
 }
 #sidebar.mini .sb-list {

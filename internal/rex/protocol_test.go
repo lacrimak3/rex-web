@@ -51,3 +51,37 @@ func TestSnapshotEnd(t *testing.T) {
 		t.Fatalf("unexpected remainder: %q", string(buf.Bytes()[end:]))
 	}
 }
+
+func TestParseEndpoint(t *testing.T) {
+	cases := []struct {
+		raw      string
+		path     string
+		wantUnix string
+		wantWS   string
+		wantErr  bool
+	}{
+		{"/run/user/1000/rex/server.sock", "/api/control", "/run/user/1000/rex/server.sock", "", false},
+		{"unix:///tmp/rex.sock", "/api/data", "/tmp/rex.sock", "", false},
+		{"http://desktop:7297", "/api/control", "", "ws://desktop:7297/api/control", false},
+		{"https://studio.tail.ts.net", "/api/data", "", "wss://studio.tail.ts.net/api/data", false},
+		{"desktop", "/api/control", "", "ws://desktop:7297/api/control", false},
+		{"100.104.48.106:7297", "/api/control", "", "ws://100.104.48.106:7297/api/control", false},
+		{"", "/api/control", "", "", true},
+		{"ftp://desktop:7297", "/api/control", "", "", true},
+	}
+	for _, tc := range cases {
+		u, w, err := parseEndpoint(tc.raw, tc.path)
+		if tc.wantErr {
+			if err == nil {
+				t.Fatalf("parseEndpoint(%q): expected error, got unix=%q ws=%q", tc.raw, u, w)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatalf("parseEndpoint(%q): unexpected error: %v", tc.raw, err)
+		}
+		if u != tc.wantUnix || w != tc.wantWS {
+			t.Fatalf("parseEndpoint(%q) = (%q, %q), want (%q, %q)", tc.raw, u, w, tc.wantUnix, tc.wantWS)
+		}
+	}
+}

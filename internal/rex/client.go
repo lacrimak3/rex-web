@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -41,8 +43,15 @@ type Event struct {
 	Dropped bool            `json:"dropped,omitempty"`
 }
 
+type HostEntry struct {
+	ID        string   `json:"id,omitempty"`
+	Label     string   `json:"label"`
+	Endpoints []string `json:"endpoints"`
+	HostID    string   `json:"host_id,omitempty"`
+}
+
 type Client struct {
-	socketPath string
+	endpoint   string
 	label      string
 	conn       *websocket.Conn
 	ctx        context.Context
@@ -92,6 +101,56 @@ func DiscoverSocket(explicit string) (string, error) {
 	return "", errors.New("rex server socket not found (pass --rex-socket)")
 }
 
+const defaultRemotePort = "7297"
+
+// parseEndpoint classifies an endpoint as either a Unix domain socket path
+// or a WebSocket base URL (ws:// or wss://).
+func parseEndpoint(raw, path string) (unixPath string, wsURL string, err error) {
+	ep := strings.TrimSpace(raw)
+	if ep == "" {
+		return "", "", errors.New("empty rex endpoint")
+	}
+	if strings.HasPrefix(ep, "unix://") {
+		p := strings.TrimPrefix(ep, "unix://")
+		if p == "" {
+			return "", "", errors.New("empty unix socket path")
+		}
+		return p, "", nil
+	}
+	if strings.HasPrefix(ep, "/") {
+		return ep, "", nil
+	}
+	hadScheme := strings.Contains(ep, "://")
+	if !hadScheme {
+		ep = "http://" + ep
+	}
+	u, err := url.Parse(ep)
+	if err != nil {
+		return "", "", fmt.Errorf("invalid endpoint %q: %w", raw, err)
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "ws":
+		u.Scheme = "ws"
+	case "https", "wss":
+		u.Scheme = "wss"
+	default:
+		return "", "", fmt.Errorf("unsupported endpoint scheme %q", u.Scheme)
+	}
+	if u.Host == "" {
+		return "", "", fmt.Errorf("endpoint %q missing host", raw)
+	}
+	if !hadScheme && u.Port() == "" {
+		u.Host = net.JoinHostPort(u.Hostname(), defaultRemotePort)
+	}
+	basePath := strings.TrimRight(u.Path, "/")
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	u.Path = basePath + path
+	u.RawQuery = ""
+	return "", u.String(), nil
+}
+
 func dialUnixWS(ctx context.Context, socketPath, path, subprotocol string) (*websocket.Conn, error) {
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
 	httpClient := &http.Client{
@@ -112,11 +171,33 @@ func dialUnixWS(ctx context.Context, socketPath, path, subprotocol string) (*web
 	return conn, nil
 }
 
-func Connect(parent context.Context, socketPath, clientLabel string) (*Client, error) {
-	hsCtx, hsCancel := context.WithTimeout(parent, 10*time.Second)
+func dialWS(ctx context.Context, endpoint, path, subprotocol string) (*websocket.Conn, error) {
+	unixPath, wsURL, err := parseEndpoint(endpoint, path)
+	if err != nil {
+		return nil, err
+	}
+	if unixPath != "" {
+		return dialUnixWS(ctx, unixPath, path, subprotocol)
+	}
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		Subprotocols: []string{subprotocol},
+	})
+	if err != nil {
+		return nil, err
+	}
+	conn.SetReadLimit(16 * 1024 * 1024)
+	return conn, nil
+}
+
+func Connect(parent context.Context, endpoint, clientLabel string) (*Client, error) {
+	return connectWithTimeout(parent, endpoint, clientLabel, 10*time.Second)
+}
+
+func connectWithTimeout(parent context.Context, endpoint, clientLabel string, timeout time.Duration) (*Client, error) {
+	hsCtx, hsCancel := context.WithTimeout(parent, timeout)
 	defer hsCancel()
 
-	conn, err := dialUnixWS(hsCtx, socketPath, "/api/control", ControlSubprotocol)
+	conn, err := dialWS(hsCtx, endpoint, "/api/control", ControlSubprotocol)
 	if err != nil {
 		return nil, fmt.Errorf("dial rex control: %w", err)
 	}
@@ -170,7 +251,7 @@ func Connect(parent context.Context, socketPath, clientLabel string) (*Client, e
 
 	ctx, cancel := context.WithCancel(parent)
 	c := &Client{
-		socketPath: socketPath,
+		endpoint:   endpoint,
 		label:      clientLabel,
 		conn:       conn,
 		ctx:        ctx,
@@ -185,7 +266,34 @@ func Connect(parent context.Context, socketPath, clientLabel string) (*Client, e
 	return c, nil
 }
 
-func (c *Client) SocketPath() string { return c.socketPath }
+func ConnectAny(parent context.Context, endpoints []string, clientLabel string) (*Client, error) {
+	if len(endpoints) == 0 {
+		return nil, errors.New("no rex endpoints provided")
+	}
+	timeout := 5 * time.Second
+	if len(endpoints) == 1 {
+		timeout = 10 * time.Second
+	}
+	var lastErr error
+	for _, ep := range endpoints {
+		ep = strings.TrimSpace(ep)
+		if ep == "" {
+			continue
+		}
+		c, err := connectWithTimeout(parent, ep, clientLabel, timeout)
+		if err == nil {
+			return c, nil
+		}
+		lastErr = fmt.Errorf("%s: %w", ep, err)
+	}
+	if lastErr == nil {
+		return nil, errors.New("no valid rex endpoints provided")
+	}
+	return nil, lastErr
+}
+
+func (c *Client) SocketPath() string { return c.endpoint }
+func (c *Client) Endpoint() string   { return c.endpoint }
 func (c *Client) Events() <-chan Event { return c.events }
 func (c *Client) Done() <-chan struct{} { return c.closed }
 
@@ -323,4 +431,18 @@ func (c *Client) BlockMethod(ctx context.Context, sessionID, blockID, method str
 		p["args"] = args
 	}
 	return c.Call(ctx, "block.method", p)
+}
+
+func (c *Client) ListHosts(ctx context.Context) ([]HostEntry, error) {
+	raw, err := c.Call(ctx, "hosts.list", map[string]any{})
+	if err != nil {
+		return nil, err
+	}
+	var resp struct {
+		Hosts []HostEntry `json:"hosts"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, fmt.Errorf("decode hosts.list: %w", err)
+	}
+	return resp.Hosts, nil
 }

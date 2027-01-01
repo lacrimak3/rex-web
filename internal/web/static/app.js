@@ -15,8 +15,15 @@
 
   const state = {
     ws: null,
+    reconnectTimer: null,
     clientId: null,
     label: '',
+    host: 'local',
+    hosts: [{ label: 'local', display_name: 'local', local: true, online: true, sessions: [] }],
+    collapsedHosts: new Set(),
+    pendingSelectSessionId: null,
+    pendingNewSession: null,
+    newSessionTargetHost: null,
     connected: false,
     notifyEnabled: false,
     rpcSeq: 0,
@@ -197,19 +204,199 @@
     if (btn) btn.title = `${text} (클릭하여 클라이언트 이름 변경)`;
   }
 
+  function resolveInitialHost() {
+    try {
+      const urlHost = (new URLSearchParams(location.search).get('host') || '').trim();
+      if (urlHost) return urlHost;
+    } catch {}
+    try {
+      const tabHost = (sessionStorage.getItem('rexweb.host') || '').trim();
+      if (tabHost) return tabHost;
+    } catch {}
+    try {
+      const savedHost = (localStorage.getItem('rexweb.host') || '').trim();
+      if (savedHost) return savedHost;
+    } catch {}
+    return 'local';
+  }
+
+  function updateDocumentTitle() {
+    document.title = state.host && state.host !== 'local'
+      ? `Rex Web · ${state.host}`
+      : 'Rex Web';
+  }
+
+  function saveHostSelection(host) {
+    const normalized = (host || '').trim() || 'local';
+    state.host = normalized;
+    try {
+      sessionStorage.setItem('rexweb.host', normalized);
+      localStorage.setItem('rexweb.host', normalized);
+    } catch {}
+    try {
+      const params = new URLSearchParams(location.search);
+      if (normalized === 'local') params.delete('host');
+      else params.set('host', normalized);
+      const qs = params.toString();
+      const nextUrl = qs ? appPath(`?${qs}`) : appPath('/');
+      history.replaceState(null, '', nextUrl);
+    } catch {}
+    updateDocumentTitle();
+  }
+
+  function loadCollapsedHosts() {
+    try {
+      const raw = localStorage.getItem('rexweb.collapsedHosts');
+      if (raw) {
+        const arr = JSON.parse(raw);
+        if (Array.isArray(arr)) return new Set(arr.map(x => String(x).toLowerCase()));
+      }
+    } catch {}
+    return new Set();
+  }
+
+  function saveCollapsedHosts() {
+    try {
+      localStorage.setItem('rexweb.collapsedHosts', JSON.stringify(Array.from(state.collapsedHosts)));
+    } catch {}
+  }
+
+  function toggleHostCollapsed(hostLabel) {
+    const key = (hostLabel || 'local').toLowerCase();
+    if (state.collapsedHosts.has(key)) state.collapsedHosts.delete(key);
+    else state.collapsedHosts.add(key);
+    saveCollapsedHosts();
+    renderSidebar();
+  }
+
+  function syncActiveHostSessions() {
+    const activeKey = (state.host || 'local').toLowerCase();
+    let entry = state.hosts.find(h => (h.label || '').toLowerCase() === activeKey);
+    if (!entry) {
+      entry = {
+        label: state.host || 'local',
+        display_name: state.host || 'local',
+        local: activeKey === 'local',
+        online: true,
+        sessions: [],
+      };
+      state.hosts.push(entry);
+    }
+    entry.online = true;
+    entry.sessions = state.sessions.map(s => ({
+      session_id: s.session_id,
+      label: s.label || '',
+    }));
+  }
+
+  async function loadHosts(notify = false) {
+    try {
+      const resp = await fetch(appPath('api/hosts'), {
+        method: 'GET',
+        credentials: 'same-origin',
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      if (data && Array.isArray(data.hosts) && data.hosts.length > 0) {
+        state.hosts = data.hosts;
+        if (state.connected) {
+          syncActiveHostSessions();
+        }
+        renderSidebar();
+      }
+      if (notify) {
+        showToast(`호스트 목록 갱신됨 (${state.hosts.length}개)`, { durationMs: 1800 });
+      }
+    } catch (err) {
+      if (notify) {
+        showToast(`호스트 목록 조회 실패: ${err.message || err}`, { durationMs: 3000 });
+      }
+    }
+  }
+
+  function resetWorkspaceForHostSwitch() {
+    for (const [, p] of state.pending) {
+      clearTimeout(p.timer);
+      p.reject(new Error('host switched'));
+    }
+    state.pending.clear();
+
+    for (const [, rec] of state.panes) {
+      if (rec.ro) {
+        try { rec.ro.disconnect(); } catch {}
+      }
+      if (rec.wt && rec.wt.destroy) {
+        try { rec.wt.destroy(); } catch {}
+      }
+      if (rec.core && rec.core.dispose) {
+        try { rec.core.dispose(); } catch {}
+      }
+    }
+    state.panes.clear();
+    state.sessions = [];
+    state.views.clear();
+    state.activeSessionId = null;
+    state.activeWindowId = null;
+    state.focusedBlockId = null;
+    state.zoomedBlockId = null;
+    state.blockStatus.clear();
+    state.blockStatusRecords.clear();
+    state.ackedStatus.clear();
+    state.blockPorts.clear();
+    state.blockTitles.clear();
+    state.blockCreators = [];
+    state.flavorMeta.clear();
+    state.keymapBindings = [];
+    state.lastLayoutKey = null;
+    state.clientId = null;
+    renderSidebar();
+    renderTabs();
+    renderWorkspace();
+    renderPorts();
+  }
+
+  function switchHost(nextHost) {
+    const target = (nextHost || '').trim() || 'local';
+    if (target.toLowerCase() === (state.host || 'local').toLowerCase() && state.ws) {
+      return;
+    }
+    if (state.reconnectTimer) {
+      clearTimeout(state.reconnectTimer);
+      state.reconnectTimer = null;
+    }
+    saveHostSelection(target);
+    const prevWs = state.ws;
+    state.ws = null;
+    state.connected = false;
+    if (prevWs) {
+      try { prevWs.close(); } catch {}
+    }
+    resetWorkspaceForHostSwitch();
+    connectWS();
+  }
+
   function connectWS() {
+    if (state.reconnectTimer) {
+      clearTimeout(state.reconnectTimer);
+      state.reconnectTimer = null;
+    }
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
     const savedLabel = (localStorage.getItem('rexweb.clientLabel') || '').trim();
-    const qs = savedLabel ? `?label=${encodeURIComponent(savedLabel)}` : '';
+    const params = new URLSearchParams();
+    if (savedLabel) params.set('label', savedLabel);
+    if (state.host && state.host !== 'local') params.set('host', state.host);
+    const qs = params.toString() ? `?${params.toString()}` : '';
     const ws = new WebSocket(`${proto}://${location.host}${appPath('ws')}${qs}`);
     state.ws = ws;
-    setConnUI(false, '연결 중...');
+    setConnUI(false, state.host !== 'local' ? `${state.host} 연결 중...` : '연결 중...');
 
     ws.onopen = () => {
+      if (state.ws !== ws) return;
       state.connected = true;
     };
 
     ws.onclose = () => {
+      if (state.ws !== ws) return;
       state.connected = false;
       setConnUI(false, '재연결 중...');
       for (const [, p] of state.pending) {
@@ -217,10 +404,11 @@
         p.reject(new Error('disconnected'));
       }
       state.pending.clear();
-      setTimeout(connectWS, 1500);
+      state.reconnectTimer = setTimeout(connectWS, 1500);
     };
 
     ws.onmessage = ev => {
+      if (state.ws !== ws) return;
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
       handleMessage(msg);
@@ -232,6 +420,10 @@
       case 'ready':
         state.clientId = msg.client_id;
         state.label = msg.label || 'browser';
+        if (msg.host) {
+          state.host = msg.host;
+          updateDocumentTitle();
+        }
         setConnUI(true, state.label);
         await bootstrap();
         break;
@@ -301,30 +493,39 @@
 
       case 'error':
         setConnUI(false, msg.message || '오류');
+        if (state.host && state.host !== 'local') {
+          showToast(`${state.host} 연결 실패: ${msg.message || '오류'}`, { durationMs: 4500 });
+        }
         break;
     }
   }
 
+  function lastSessionStorageKey() {
+    return `rexweb.lastSessionId.${(state.host || 'local').toLowerCase()}`;
+  }
+
   function saveLastSessionId(sessionId) {
+    const key = lastSessionStorageKey();
     try {
       if (sessionId) {
-        sessionStorage.setItem('rexweb.lastSessionId', sessionId);
-        localStorage.setItem('rexweb.lastSessionId', sessionId);
+        sessionStorage.setItem(key, sessionId);
+        localStorage.setItem(key, sessionId);
       } else {
-        sessionStorage.removeItem('rexweb.lastSessionId');
-        localStorage.removeItem('rexweb.lastSessionId');
+        sessionStorage.removeItem(key);
+        localStorage.removeItem(key);
       }
     } catch {}
   }
 
   function pickInitialSessionId() {
+    const key = lastSessionStorageKey();
     const candidates = [];
     try {
-      const tabSid = sessionStorage.getItem('rexweb.lastSessionId');
+      const tabSid = sessionStorage.getItem(key);
       if (tabSid) candidates.push(tabSid);
     } catch {}
     try {
-      const lastSid = localStorage.getItem('rexweb.lastSessionId');
+      const lastSid = localStorage.getItem(key);
       if (lastSid) candidates.push(lastSid);
     } catch {}
     for (const sid of candidates) {
@@ -340,12 +541,37 @@
     refreshBlockCreators();
     refreshKeymap();
     await refreshSessions();
+    if (state.pendingNewSession) {
+      const payload = state.pendingNewSession;
+      state.pendingNewSession = null;
+      try {
+        const res = await rpc('session.create', payload);
+        await refreshSessions();
+        if (res && res.session_id) {
+          await selectSession(res.session_id);
+          loadHosts();
+          return;
+        }
+      } catch (err) {
+        showToast(`세션 생성 실패: ${err.message || err}`, { durationMs: 3500 });
+      }
+    }
+    if (state.pendingSelectSessionId) {
+      const wanted = state.pendingSelectSessionId;
+      state.pendingSelectSessionId = null;
+      if (state.sessions.some(s => s.session_id === wanted)) {
+        await selectSession(wanted);
+        loadHosts();
+        return;
+      }
+    }
     if (!state.activeSessionId && state.sessions.length > 0) {
       const target = pickInitialSessionId();
       if (target) await selectSession(target);
     } else if (state.activeSessionId) {
       await selectSession(state.activeSessionId);
     }
+    loadHosts();
   }
 
   async function refreshSessions() {
@@ -357,6 +583,7 @@
       state.focusedBlockId = null;
       saveLastSessionId(state.activeSessionId);
     }
+    syncActiveHostSessions();
     renderSidebar();
   }
 
@@ -618,6 +845,10 @@
     }
     if (topType === 'keymap_changed' || innerType === 'keymap_changed') {
       refreshKeymap();
+      return;
+    }
+    if (topType === 'hosts_changed' || innerType === 'hosts_changed') {
+      loadHosts();
       return;
     }
 
@@ -950,6 +1181,11 @@
 
   let draggingSessionId = null;
 
+  const SVG_MONITOR = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="1.75" y="2.5" width="12.5" height="8.5" rx="1.5"/><path d="M5.5 13.5h5M8 11v2.5"/></svg>';
+  const SVG_GLOBE = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="6"/><path d="M2.2 8h11.6M8 2a9.5 9.5 0 0 1 0 12M8 2a9.5 9.5 0 0 0 0 12"/></svg>';
+  const SVG_SQUARE_PLUS = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="2.25" y="2.25" width="11.5" height="11.5" rx="2"/><path d="M8 5.25v5.5M5.25 8h5.5"/></svg>';
+  const SVG_CHEVRON_DOWN = '<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4.25 6.25 8 10l3.75-3.75"/></svg>';
+
   function renderSidebar() {
     const list = $('session-list');
     list.replaceChildren();
@@ -958,146 +1194,236 @@
         el.classList.remove('drag-over', 'drag-over-before', 'drag-over-after');
       }
     };
-    state.sessions.forEach((s, idx) => {
-      const item = document.createElement('div');
-      item.className = 'session-item' + (s.session_id === state.activeSessionId ? ' active' : '');
-      item.draggable = true;
-      item.dataset.sessionId = s.session_id;
-      const displayName = s.label || s.session_id.slice(0, 14);
-      item.title = displayName;
 
-      const view = state.views.get(s.session_id);
-      const bids = view ? (view.windows || []).flatMap(windowBlocks).map(b => b.block_id) : [];
-      const st = aggregateStatus(bids);
+    const activeHostKey = (state.host || 'local').toLowerCase();
+    const hostList = Array.isArray(state.hosts) && state.hosts.length > 0
+      ? state.hosts.slice()
+      : [{ label: 'local', display_name: 'local', local: true, online: true, sessions: state.sessions }];
+    if (!hostList.some(h => (h.label || '').toLowerCase() === activeHostKey)) {
+      hostList.push({
+        label: state.host || 'local',
+        display_name: state.host || 'local',
+        local: activeHostKey === 'local',
+        online: true,
+        sessions: state.sessions,
+      });
+    }
 
-      const dot = document.createElement('span');
-      dot.className = 'dot ' + (st ? st.state : 'idle');
-      item.appendChild(dot);
+    hostList.forEach(host => {
+      const hostKey = (host.label || 'local').toLowerCase();
+      const isActiveHost = hostKey === activeHostKey;
+      const isCollapsed = state.collapsedHosts.has(hostKey);
 
-      const shortEl = document.createElement('span');
-      shortEl.className = 'session-short';
-      shortEl.textContent = sessionShortLabel(displayName, idx);
-      item.appendChild(shortEl);
+      const group = document.createElement('div');
+      group.className = 'host-group' +
+        (isActiveHost ? ' active-host' : '') +
+        (isCollapsed ? ' collapsed' : '');
+      group.dataset.host = host.label;
 
-      const name = document.createElement('span');
-      name.className = 'session-name';
-      name.textContent = displayName;
-      item.appendChild(name);
+      const head = document.createElement('div');
+      head.className = 'host-group-head';
+      const hostTitle = host.display_name || host.label || 'local';
+      head.title = host.endpoints && host.endpoints.length > 0
+        ? `${hostTitle} (${host.endpoints.join(', ')})`
+        : hostTitle;
 
-      const acts = document.createElement('div');
-      acts.className = 'session-actions';
+      const icon = document.createElement('span');
+      icon.className = 'host-icon';
+      icon.innerHTML = host.local ? SVG_MONITOR : SVG_GLOBE;
+      head.appendChild(icon);
 
-      const btnRen = document.createElement('button');
-      btnRen.className = 'mini-btn';
-      btnRen.textContent = '✎';
-      btnRen.title = '이름 변경';
-      btnRen.onclick = async e => {
+      const hname = document.createElement('span');
+      hname.className = 'host-name';
+      hname.textContent = hostTitle;
+      head.appendChild(hname);
+
+      const hacts = document.createElement('div');
+      hacts.className = 'host-actions';
+
+      const addBtn = document.createElement('button');
+      addBtn.type = 'button';
+      addBtn.className = 'host-add-btn';
+      addBtn.title = `${hostTitle}에 새 세션 추가`;
+      addBtn.innerHTML = SVG_SQUARE_PLUS;
+      addBtn.onclick = e => {
         e.stopPropagation();
-        const next = prompt('세션 이름:', s.label || '');
-        if (next && next.trim()) {
-          await rpc('session.set_label', { session_id: s.session_id, label: next.trim() });
-          await refreshSessions();
-        }
+        openNewSessionDialog(host.label, hostTitle);
       };
+      hacts.appendChild(addBtn);
 
-      const btnDel = document.createElement('button');
-      btnDel.className = 'mini-btn';
-      btnDel.textContent = '×';
-      btnDel.title = '세션 삭제';
-      btnDel.onclick = async e => {
-        e.stopPropagation();
-        if (!confirm(`세션 "${s.label || s.session_id}"을 닫을까요?`)) return;
-        await rpc('session.destroy', { session_id: s.session_id });
-        await refreshSessions();
-        if (state.activeSessionId) await selectSession(state.activeSessionId);
-        else renderWorkspace();
-      };
+      const chev = document.createElement('span');
+      chev.className = 'host-chevron';
+      chev.innerHTML = SVG_CHEVRON_DOWN;
+      hacts.appendChild(chev);
 
-      acts.append(btnRen, btnDel);
-      item.appendChild(acts);
-      item.onclick = () => selectSession(s.session_id);
+      head.appendChild(hacts);
+      head.onclick = () => toggleHostCollapsed(host.label);
+      group.appendChild(head);
 
-      item.addEventListener('dragstart', e => {
-        if (e.target && e.target.closest && e.target.closest('button')) {
-          e.preventDefault();
-          return;
-        }
-        draggingSessionId = s.session_id;
-        item.classList.add('dragging');
-        if (e.dataTransfer) {
-          e.dataTransfer.effectAllowed = 'move';
-          e.dataTransfer.setData('application/x-rex-session', s.session_id);
-        }
-      });
-      item.addEventListener('dragend', () => {
-        draggingSessionId = null;
-        item.classList.remove('dragging');
-        clearSessionDragIndicators();
-      });
-      item.addEventListener('dragover', e => {
-        if (draggingSessionId) {
-          if (draggingSessionId === s.session_id) return;
-          e.preventDefault();
-          if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-          const rect = item.getBoundingClientRect();
-          const before = e.clientY < rect.top + rect.height / 2;
-          clearSessionDragIndicators();
-          item.classList.add(before ? 'drag-over-before' : 'drag-over-after');
-          return;
-        }
-        if (draggingWindowId && s.session_id !== state.activeSessionId) {
-          e.preventDefault();
-          if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-          item.classList.add('drag-over');
-        }
-      });
-      item.addEventListener('dragleave', e => {
-        if (e.relatedTarget && item.contains(e.relatedTarget)) return;
-        item.classList.remove('drag-over', 'drag-over-before', 'drag-over-after');
-      });
-      item.addEventListener('drop', async e => {
-        if (draggingSessionId) {
-          e.preventDefault();
-          const srcSid = draggingSessionId;
-          const rect = item.getBoundingClientRect();
-          const before = e.clientY < rect.top + rect.height / 2;
-          clearSessionDragIndicators();
-          draggingSessionId = null;
-          if (!srcSid || srcSid === s.session_id) return;
+      const sessionsWrap = document.createElement('div');
+      sessionsWrap.className = 'host-sessions';
 
-          const srcIdx = state.sessions.findIndex(x => x.session_id === srcSid);
-          if (srcIdx < 0) return;
-          const beforeSid = before
-            ? s.session_id
-            : (state.sessions[idx + 1] ? state.sessions[idx + 1].session_id : null);
+      const sessions = isActiveHost ? state.sessions : (Array.isArray(host.sessions) ? host.sessions : []);
 
-          if (beforeSid === srcSid) return;
-          if (beforeSid === null && srcIdx === state.sessions.length - 1) return;
-          if (beforeSid !== null && state.sessions[srcIdx + 1] && state.sessions[srcIdx + 1].session_id === beforeSid) return;
+      if (!isActiveHost && host.online === false) {
+        const off = document.createElement('div');
+        off.className = 'host-meta-row offline';
+        off.textContent = '오프라인 (클릭하여 재시도)';
+        off.onclick = () => loadHosts(true);
+        sessionsWrap.appendChild(off);
+      } else if (sessions.length === 0) {
+        const emp = document.createElement('div');
+        emp.className = 'host-meta-row';
+        emp.textContent = '세션 없음';
+        sessionsWrap.appendChild(emp);
+      } else {
+        sessions.forEach((s, idx) => {
+          const item = document.createElement('div');
+          item.className = 'session-item' + (isActiveHost && s.session_id === state.activeSessionId ? ' active' : '');
+          item.draggable = isActiveHost;
+          item.dataset.sessionId = s.session_id;
+          const displayName = s.label || s.session_id.slice(0, 14);
+          item.title = displayName;
 
-          const payload = { session_id: srcSid };
-          if (beforeSid) payload.before_session_id = beforeSid;
-          try {
-            await rpc('session.move', payload);
-            await refreshSessions();
-          } catch (err) {
-            showToast(`세션 순서 변경 실패: ${err.message || err}`, { durationMs: 3000 });
+          const view = isActiveHost ? state.views.get(s.session_id) : null;
+          const bids = view ? (view.windows || []).flatMap(windowBlocks).map(b => b.block_id) : [];
+          const st = isActiveHost ? aggregateStatus(bids) : null;
+
+          const dot = document.createElement('span');
+          dot.className = 'dot ' + (st ? st.state : 'idle');
+          item.appendChild(dot);
+
+          const shortEl = document.createElement('span');
+          shortEl.className = 'session-short';
+          shortEl.textContent = sessionShortLabel(displayName, idx);
+          item.appendChild(shortEl);
+
+          const name = document.createElement('span');
+          name.className = 'session-name';
+          name.textContent = displayName;
+          item.appendChild(name);
+
+          if (isActiveHost) {
+            const acts = document.createElement('div');
+            acts.className = 'session-actions';
+
+            const btnRen = document.createElement('button');
+            btnRen.className = 'mini-btn';
+            btnRen.textContent = '✎';
+            btnRen.title = '이름 변경';
+            btnRen.onclick = async e => {
+              e.stopPropagation();
+              const next = prompt('세션 이름:', s.label || '');
+              if (next && next.trim()) {
+                await rpc('session.set_label', { session_id: s.session_id, label: next.trim() });
+                await refreshSessions();
+              }
+            };
+
+            const btnDel = document.createElement('button');
+            btnDel.className = 'mini-btn';
+            btnDel.textContent = '×';
+            btnDel.title = '세션 삭제';
+            btnDel.onclick = async e => {
+              e.stopPropagation();
+              if (!confirm(`세션 "${s.label || s.session_id}"을 닫을까요?`)) return;
+              await rpc('session.destroy', { session_id: s.session_id });
+              await refreshSessions();
+              if (state.activeSessionId) await selectSession(state.activeSessionId);
+              else renderWorkspace();
+            };
+
+            acts.append(btnRen, btnDel);
+            item.appendChild(acts);
+            item.onclick = () => selectSession(s.session_id);
+
+            item.addEventListener('dragstart', e => {
+              if (e.target && e.target.closest && e.target.closest('button')) {
+                e.preventDefault();
+                return;
+              }
+              draggingSessionId = s.session_id;
+              item.classList.add('dragging');
+              if (e.dataTransfer) {
+                e.dataTransfer.effectAllowed = 'move';
+                e.dataTransfer.setData('application/x-rex-session', s.session_id);
+              }
+            });
+            item.addEventListener('dragend', () => {
+              draggingSessionId = null;
+              item.classList.remove('dragging');
+              clearSessionDragIndicators();
+            });
+            item.addEventListener('dragover', e => {
+              if (draggingSessionId) {
+                if (draggingSessionId === s.session_id) return;
+                e.preventDefault();
+                if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+                const rect = item.getBoundingClientRect();
+                const before = e.clientY < rect.top + rect.height / 2;
+                clearSessionDragIndicators();
+                item.classList.add(before ? 'drag-over-before' : 'drag-over-after');
+                return;
+              }
+              if (draggingWindowId && s.session_id !== state.activeSessionId) {
+                e.preventDefault();
+                if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+                item.classList.add('drag-over');
+              }
+            });
+            item.addEventListener('dragleave', e => {
+              if (e.relatedTarget && item.contains(e.relatedTarget)) return;
+              item.classList.remove('drag-over', 'drag-over-before', 'drag-over-after');
+            });
+            item.addEventListener('drop', async e => {
+              if (draggingSessionId) {
+                e.preventDefault();
+                const srcSid = draggingSessionId;
+                const rect = item.getBoundingClientRect();
+                const before = e.clientY < rect.top + rect.height / 2;
+                clearSessionDragIndicators();
+                draggingSessionId = null;
+                if (!srcSid || srcSid === s.session_id) return;
+
+                const srcIdx = state.sessions.findIndex(x => x.session_id === srcSid);
+                if (srcIdx < 0) return;
+                const beforeSid = before
+                  ? s.session_id
+                  : (idx + 1 < state.sessions.length ? state.sessions[idx + 1].session_id : null);
+                if (beforeSid === srcSid) return;
+                try {
+                  const payload = { session_id: srcSid };
+                  if (beforeSid) payload.before_session_id = beforeSid;
+                  await rpc('session.move', payload);
+                  await refreshSessions();
+                } catch (err) {
+                  showToast(`세션 순서 변경 실패: ${err.message || err}`, { durationMs: 3000 });
+                }
+                return;
+              }
+              if (draggingWindowId && s.session_id !== state.activeSessionId) {
+                e.preventDefault();
+                clearSessionDragIndicators();
+                const srcWinId = draggingWindowId;
+                const fromSid = state.activeSessionId;
+                draggingWindowId = null;
+                if (!fromSid || fromSid === s.session_id) return;
+                await transferWindowToSession(fromSid, srcWinId, s.session_id);
+              }
+            });
+          } else {
+            item.onclick = () => {
+              state.pendingSelectSessionId = s.session_id;
+              switchHost(host.label);
+            };
           }
-          return;
-        }
-        if (draggingWindowId) {
-          e.preventDefault();
-          clearSessionDragIndicators();
-          const srcWinId = draggingWindowId;
-          const fromSid = state.activeSessionId;
-          const toSid = s.session_id;
-          draggingWindowId = null;
-          if (!fromSid || !toSid || fromSid === toSid) return;
-          await transferWindowToSession(fromSid, srcWinId, toSid);
-        }
-      });
 
-      list.appendChild(item);
+          sessionsWrap.appendChild(item);
+        });
+      }
+
+      group.appendChild(sessionsWrap);
+      list.appendChild(group);
     });
   }
 
@@ -2013,6 +2339,7 @@
           size: String(file.size),
         });
         if (state.clientId) qs.set('client_id', state.clientId);
+        if (state.host && state.host !== 'local') qs.set('host', state.host);
         if (isBatch) {
           qs.set('batch', batchId);
           qs.set('index', String(idx));
@@ -2066,6 +2393,7 @@
       path: filePath,
     });
     if (state.clientId) qs.set('client_id', state.clientId);
+    if (state.host && state.host !== 'local') qs.set('host', state.host);
     showToast(`다운로드 중: ${filePath}`, { durationMs: 30000 });
     try {
       const resp = await fetch(`${appPath('api/download')}?${qs.toString()}`, {
@@ -2755,16 +3083,30 @@
     await refreshView(state.activeSessionId);
   }
 
-  function closeNewSessionDialog() {
-    const dlg = $('new-session-dialog');
-    if (dlg && dlg.open) dlg.close();
-  }
-
-  $('btn-new-session').onclick = () => {
+  function openNewSessionDialog(targetHost = null, targetTitle = null) {
+    const h = (targetHost || state.host || 'local').trim() || 'local';
+    state.newSessionTargetHost = h;
+    const titleEl = $('new-session-title');
+    if (titleEl) {
+      const label = targetTitle || h;
+      titleEl.textContent = label && label !== 'local' ? `새 세션 · ${label}` : '새 세션';
+    }
     $('new-session-label').value = '';
     $('new-session-cwd').value = '';
     $('new-session-dialog').showModal();
     $('new-session-label').focus();
+  }
+
+  function closeNewSessionDialog() {
+    const dlg = $('new-session-dialog');
+    if (dlg && dlg.open) dlg.close();
+    state.newSessionTargetHost = null;
+  }
+
+  $('btn-new-session').onclick = () => {
+    const activeKey = (state.host || 'local').toLowerCase();
+    const cur = state.hosts.find(h => (h.label || '').toLowerCase() === activeKey);
+    openNewSessionDialog(state.host || 'local', (cur && cur.display_name) || state.host || 'local');
   };
   $('btn-new-session-close').onclick = closeNewSessionDialog;
   $('btn-new-session-cancel').onclick = closeNewSessionDialog;
@@ -2772,11 +3114,19 @@
     e.preventDefault();
     const label = $('new-session-label').value.trim();
     const cwd = $('new-session-cwd').value.trim();
+    const targetHost = state.newSessionTargetHost || state.host || 'local';
     closeNewSessionDialog();
     const payload = {
       initial_windows: [{ window_label: 'Terminal', layout: { block: makeShellBlock(cwd) } }],
     };
     if (label) payload.label = label;
+    if (targetHost.toLowerCase() !== (state.host || 'local').toLowerCase()) {
+      state.pendingNewSession = payload;
+      state.collapsedHosts.delete(targetHost.toLowerCase());
+      saveCollapsedHosts();
+      switchHost(targetHost);
+      return;
+    }
     const res = await rpc('session.create', payload);
     await refreshSessions();
     if (res && res.session_id) await selectSession(res.session_id);
@@ -3100,5 +3450,14 @@
     }
   }, true);
 
+  if ($('btn-refresh-hosts')) {
+    $('btn-refresh-hosts').onclick = () => loadHosts(true);
+  }
+
+  state.collapsedHosts = loadCollapsedHosts();
+  state.host = resolveInitialHost();
+  updateDocumentTitle();
+  renderSidebar();
+  loadHosts();
   connectWS();
 })();

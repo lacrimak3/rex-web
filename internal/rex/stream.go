@@ -62,7 +62,7 @@ func (c *Client) OpenTerminalStream(parent context.Context, sessionID, blockID s
 	hsCtx, hsCancel := context.WithTimeout(parent, 10*time.Second)
 	defer hsCancel()
 
-	conn, err := dialUnixWS(hsCtx, c.socketPath, "/api/data", DataSubprotocol)
+	conn, err := dialWS(hsCtx, c.endpoint, "/api/data", DataSubprotocol)
 	if err != nil {
 		return nil, fmt.Errorf("dial rex data: %w", err)
 	}

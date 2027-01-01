@@ -27,7 +27,7 @@ func newUUIDv4() string {
 		b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
-func dialBytesStream(ctx context.Context, socketPath, ticketB64 string) (*websocket.Conn, error) {
+func dialBytesStream(ctx context.Context, endpoint, ticketB64 string) (*websocket.Conn, error) {
 	if len(ticketB64) != 22 {
 		return nil, errors.New("invalid data ticket length")
 	}
@@ -39,7 +39,7 @@ func dialBytesStream(ctx context.Context, socketPath, ticketB64 string) (*websoc
 	hsCtx, hsCancel := context.WithTimeout(ctx, 10*time.Second)
 	defer hsCancel()
 
-	conn, err := dialUnixWS(hsCtx, socketPath, "/api/data", BytesSubprotocol)
+	conn, err := dialWS(hsCtx, endpoint, "/api/data", BytesSubprotocol)
 	if err != nil {
 		return nil, fmt.Errorf("dial rex bytes data: %w", err)
 	}
@@ -114,7 +114,7 @@ func (c *Client) UploadTerminalFile(ctx context.Context, sessionID, blockID stri
 		return fmt.Errorf("decode upload_begin: %w", err)
 	}
 
-	conn, err := dialBytesStream(ctx, c.socketPath, resp.Ticket)
+	conn, err := dialBytesStream(ctx, c.endpoint, resp.Ticket)
 	if err != nil {
 		return err
 	}
@@ -182,7 +182,7 @@ func (c *Client) BeginTerminalDownload(ctx context.Context, sessionID, blockID, 
 }
 
 func (c *Client) StreamBytesDownload(ctx context.Context, ticketB64 string, w io.Writer) error {
-	conn, err := dialBytesStream(ctx, c.socketPath, ticketB64)
+	conn, err := dialBytesStream(ctx, c.endpoint, ticketB64)
 	if err != nil {
 		return err
 	}

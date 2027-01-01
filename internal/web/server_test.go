@@ -205,4 +205,21 @@ func TestFileTransferEndpointsValidation(t *testing.T) {
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("missing download path status=%d, want 400", rec.Code)
 	}
+
+	// /api/hosts requires auth.
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7696/rex/api/hosts", nil)
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthed /api/hosts status=%d, want 401", rec.Code)
+	}
+
+	// /api/hosts with auth returns at least local even when socket is unavailable.
+	req = httptest.NewRequest(http.MethodGet, "http://127.0.0.1:7696/rex/api/hosts", nil)
+	req.Header.Set("X-RexWeb-Token", "secret-token")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"local":true`) {
+		t.Fatalf("authed /api/hosts status=%d body=%q", rec.Code, rec.Body.String())
+	}
 }

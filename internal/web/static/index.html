@@ -17,6 +17,7 @@
           <span id="conn-dot" class="dot offline"></span>
           <span id="conn-label-text" class="conn-label-text">연결 중...</span>
         </button>
+        <button id="btn-refresh-hosts" class="icon-btn" title="호스트·세션 목록 새로고침">↻</button>
         <button id="btn-new-session" class="icon-btn" title="새 세션">+</button>
       </div>
       <div id="session-list" class="sb-list"></div>
@@ -47,7 +48,7 @@
 
   <dialog id="new-session-dialog">
     <div class="dlg-head">
-      <h2>새 세션</h2>
+      <h2 id="new-session-title">새 세션</h2>
       <button type="button" id="btn-new-session-close" class="icon-btn">×</button>
     </div>
     <form id="new-session-form" class="dlg-form">
